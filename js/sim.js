@@ -71,6 +71,7 @@
       this.state = 'ready'; this.bodyYaw = 0; this.spin = 0; this.flip = 0; this.spinV = 0; this.flipV = 0; this.flipDir = 1; this.sw = false;
       this.air = 0; this.t = 0; this.score = 0; this.boost = 0.5; this.boosting = false; this.charge = 0; this.charging = false;
       this.preSteer = 0; this.spinCap = 0; this.gmeter = 0; this.noHeight = 0;
+      this.heldX = false; this.spinTgt = 0; this.spinKeep = 0;
       this.item = 0; this.rocket = 0; this.magnet = 0; this.shield = 0; this.blind = 0; this.slip = 0;
       this.recov = 0; this.roll = 0;   /* roll is emergent in the renderer, which writes it back */
       this.hazards = []; this.boxes = null;
@@ -180,6 +181,7 @@
       this.state = 'air'; this.air = 0; this.spin = 0; this.flip = 0; this.spinV = 0; this.flipV = 0;
       this.grab = 0; this.autoG = 0; this.grabT = {}; this.takeSw = this.sw;
       this.spinCap = Math.abs(this.preSteer) / 0.42;   /* 0 to 1, latched for this air */
+      this.heldX = false; this.spinTgt = this.bodyYaw; this.spinKeep = 0;
       this.preSteer = 0;
       this.emit('takeoff');
     }
@@ -237,17 +239,40 @@
         /* The cap latched at takeoff sets how hard this one goes round. */
         const rate = sr * (0.52 + 0.48 * this.spinCap);
         const tgt = ix * rate;
+        this.heldX = true;
         /* Winding a rotation up is quick; killing the one you have and sending
            it back the other way is not. There is a body's worth of angular
            momentum in it, and nothing in the air to push against. */
         const fighting = this.spinV !== 0 && tgt * this.spinV < 0;
         this.spinV = G.damp(this.spinV, tgt, fighting ? 2.8 : 11, dt);
       } else {
-        const stop = this.bodyYaw + this.spinV * 0.15;
-        const err = Math.round(stop / PI) * PI - this.bodyYaw;
-        const corr = G.clamp(err * 4.4, -sr, sr);
-        const want = G.lerp(this.spinV * 0.9, corr, auth);        /* momentum carries; the pull grows */
-        this.spinV = G.damp(this.spinV, want, 5 + 9 * auth, dt);
+        /* Let go and the rotation CARRIES ON, at the rate it was already
+           turning, round to the next clean landing - and then stops. It should
+           look like the key is still down until the body comes square, because
+           that is what a rider does: you do not stop a 360 at 340 and twitch
+           the last twenty degrees in.
+
+           The old version ramped its authority with how close the ground was,
+           so almost nothing happened at the apex and the whole correction
+           arrived in the last fifth of a second. That is the flick. */
+        if (this.heldX) {
+          /* The moment of release. Pick where this rotation is going to finish,
+             ONCE, and commit to it. Recomputing the target every frame never
+             settles: the body arrives a few degrees past square, those few
+             degrees count as "still turning", so it picks the NEXT half-turn
+             and goes round again, for ever. */
+          this.heldX = false;
+          const d = Math.abs(this.spinV) > 1.2 ? (this.spinV > 0 ? 1 : -1) : 0;
+          this.spinTgt = d
+            ? (d > 0 ? Math.ceil(this.bodyYaw / PI - 1e-3) : Math.floor(this.bodyYaw / PI + 1e-3)) * PI
+            : Math.round(this.bodyYaw / PI) * PI;
+          this.spinKeep = Math.max(Math.abs(this.spinV), sr * 0.42);
+        }
+        /* hold the rate you had all the way round, easing only over the last
+           stretch so it arrives square rather than sailing past */
+        const err = this.spinTgt - this.bodyYaw;
+        const want = (err >= 0 ? 1 : -1) * Math.min(this.spinKeep, Math.abs(err) * 6.5);
+        this.spinV = G.damp(this.spinV, want, 11, dt);
       }
 
       if (Math.abs(iy) > 0.25) {
@@ -270,7 +295,7 @@
            the rotation on at the apex is how a release at 141 degrees used to
            add another 242 before it settled. The damp keeps the rate change
            smooth, so it does not snap into reverse. */
-        this.flipV = G.damp(this.flipV, G.clamp(err * 7, -FLIP, FLIP), 7, dt);
+        this.flipV = G.damp(this.flipV, G.clamp(err * 7, -FLIP, FLIP), 10, dt);
       }
       const dy = this.spinV * dt;
       this.bodyYaw += dy; this.spin += dy; this.flip += this.flipV * dt;
