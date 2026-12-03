@@ -95,6 +95,48 @@
     applyTo(o, bx, bz) { o.rotation.x = bx + this.x; o.rotation.z = bz + this.z; }
   }
 
+  /* A weight on a string, integrated Verlet.
+     The Flap above is a spring on an ANGLE: the panel stays straight and
+     pivots at the top, which is a plank, not a trouser. This hangs a point off
+     the limb and lets gravity, drag and the limb's own motion decide where it
+     goes. Swing, lag and settle all come out of that for free rather than
+     being dialled in, and a leg whipping round drags the cloth behind it the
+     way it should. */
+  class Hang {
+    constructor(len, drag, damp) {
+      this.p = new T.Vector3(); this.o = new T.Vector3();
+      this.len = len; this.drag = drag; this.damp = damp; this.live = false;
+    }
+    step(dt, anchor, wind) {
+      const h = Math.min(dt, 0.033);
+      if (!this.live) { this.p.copy(anchor); this.p.y -= this.len; this.o.copy(this.p); this.live = true; }
+      /* carry the velocity, bled off a little */
+      _hv.copy(this.p).sub(this.o).multiplyScalar(this.damp);
+      this.o.copy(this.p);
+      this.p.add(_hv);
+      /* gravity, and the air pushing on a wide piece of cloth */
+      this.p.y -= 9.81 * h * h;
+      this.p.addScaledVector(wind, this.drag * h * h);
+      /* it is still attached at the top */
+      _hd.copy(this.p).sub(anchor);
+      const d = _hd.length();
+      if (d > 1e-5) this.p.copy(anchor).addScaledVector(_hd, this.len / d);
+      else { this.p.copy(anchor); this.p.y -= this.len; }
+      return this.p;
+    }
+    /* Which way the cloth points. A cuff is sewn to the limb, so it mostly
+       follows it and only leans part of the way toward where the physics wants
+       to put it - free-hanging it reads as a tube that has come off the wrist.
+       `w` is how loose the garment is. */
+    dirFrom(anchor, limbDir, w, out) {
+      out.copy(this.p).sub(anchor);
+      const d = out.length();
+      if (d < 1e-5) return out.copy(limbDir);
+      out.multiplyScalar(1 / d).sub(limbDir).multiplyScalar(w).add(limbDir);
+      return out.normalize();
+    }
+  }
+
   class Rider {
     constructor(gear, look, opts) {
       this.gear = gear; this.look = look || G.LOOKS[0]; this.opts = opts || {};
@@ -105,6 +147,7 @@
       this.n = new T.Vector3(0, 1, 0); this.lean = 0; this.leanV = 0; this.brakeYaw = 0; this.pitchBack = 0;
       this.airing = false; this.reland = 0; this.relandD = 0; this.relandQ = new T.Quaternion();
       this.spot = 0; this.twist = 0; this.prep = 0;
+      this.lag = 0; this.lagV = 0; this.prevSteer = 0; this.bob = 0; this.bobV = 0;
       this.hipLat = 0; this.counter = 0; this.headLook = 0; this.plant = 0; this.plantSide = 1; this.lastSteer = 0; this.bob = 0;
       this.crashRot = new T.Vector3(); this.crashVel = new T.Vector3();
       this.pose = {}; NUMKEYS.forEach((k) => (this.pose[k] = POSES[gear].ride[k]));
@@ -181,15 +224,15 @@
       this.cuffA = [];                                  /* ankles */
       for (let i = 0; i < 2; i++) {
         const g = new T.Group(); b.add(g);
-        add(g, new T.CylinderGeometry(0.112, 0.125, 0.12, 8), jacket).position.y = -0.052;
+        add(g, new T.CylinderGeometry(0.112, 0.122, 0.085, 8), jacket).position.y = -0.03;
         this.cuffW.push(g);
         const h2 = new T.Group(); b.add(h2);
         add(h2, new T.CylinderGeometry(0.163, 0.188, 0.2, 8), pants).position.y = -0.086;
         this.cuffA.push(h2);
       }
       this.flapH = new Flap(42, 9.5, 0.03, 0.2);
-      this.flapW = [new Flap(52, 10, 0.034, 0.34), new Flap(52, 10, 0.034, 0.34)];
-      this.flapA = [new Flap(46, 10, 0.03, 0.3), new Flap(46, 10, 0.03, 0.3)];
+      this.hangW = [new Hang(0.1, 1.5, 0.86), new Hang(0.1, 1.5, 0.86)];
+      this.hangA = [new Hang(0.21, 2.6, 0.88), new Hang(0.21, 2.6, 0.88)];
       this.aw = new T.Vector3();                        /* apparent wind, body frame */
       if (this.opts.label) this.makeLabel(this.opts.label);
     }
@@ -349,7 +392,24 @@
       const pelYaw = board ? -PI / 2 : 0;
       this.pelvis.position.set(0, hipY, pose.hipZ);
       this.pelvis.rotation.set(0, pelYaw, 0);
-      this.torso.rotation.set(pose.tPitch, pose.tYaw + (ground ? this.counter : 0) + this.twist, pose.tRoll - this.lean * 0.5, 'YXZ');
+      /* Follow-through. A rider is not one rigid piece: the skis change
+         direction first, the hips follow, and the shoulders arrive last and
+         slightly past where they were going. Driven off how fast the edge is
+         changing, on a spring so it overshoots and settles rather than
+         tracking. This is most of what reads as weight. */
+      {
+        const ds = ((sim.steer || 0) - this.prevSteer) / Math.max(dt, 1e-4);
+        this.prevSteer = sim.steer || 0;
+        this.lagV += (G.clamp(-ds * 0.035, -0.5, 0.5) - this.lag) * 46 * Math.min(dt, 0.033);
+        this.lagV *= Math.exp(-7.5 * Math.min(dt, 0.033));
+        this.lag += this.lagV * Math.min(dt, 0.033);
+        /* and the same for the weight dropping into a turn */
+        this.bobV += (G.clamp(Math.abs(sim.steer || 0) * -0.05, -0.1, 0) - this.bob) * 34 * Math.min(dt, 0.033);
+        this.bobV *= Math.exp(-6.5 * Math.min(dt, 0.033));
+        this.bob += this.bobV * Math.min(dt, 0.033);
+      }
+      this.torso.rotation.set(pose.tPitch, pose.tYaw + (ground ? this.counter : 0) + this.twist + (ground ? this.lag : 0),
+        pose.tRoll - this.lean * 0.5, 'YXZ');
       this.headG.rotation.set(-pose.tPitch * 0.6, pose.head + (ground ? this.headLook : 0) + this.spot, -this.lean * 0.25, 'YXZ');
       this.pelvis.updateMatrix(); this.torso.updateMatrix();
 
@@ -382,8 +442,9 @@
         const cross = W ? W.v.x * ch - W.v.z * sh2 : 0;
         const ax = -(sim.v - along) - (sim.vy || 0) * 0.3, az = cross;
         this.flapH.step(dt, ax * 0.85, az * 0.85);
-        for (let i = 0; i < 2; i++) { this.flapW[i].step(dt, ax, az); this.flapA[i].step(dt, ax, az); }
         this.flapH.applyTo(this.hemG, 0, 0);
+        /* the same air, in world space, for the hanging pieces */
+        _hw.set(Math.sin(heading) * ax + ch * az, -(sim.vy || 0) * 0.25, ch * ax - Math.sin(heading) * az);
       }
       const hint = _h1.set(0, 0.25, -1).applyAxisAngle(Yax, pelYaw);
       for (let i = 0; i < 2; i++) {
@@ -395,8 +456,9 @@
         /* the trouser stacked over the boot, hanging a beat behind the leg */
         const ca = this.cuffA[i];
         ca.position.copy(end);
-        ca.quaternion.setFromUnitVectors(Yax, _v5.copy(_k).sub(end).normalize());
-        ca.rotateX(this.flapA[i].x); ca.rotateZ(this.flapA[i].z);
+        this.hangA[i].step(dt, end, _hw);
+        _hp.copy(end).sub(_k).normalize();                      /* on down the leg */
+        ca.quaternion.setFromUnitVectors(Yax, this.hangA[i].dirFrom(end, _hp, 0.5, _v5).negate());
       }
       /* arms */
       const hl = this.handTarget(tgt.L, tgt.body, pelYaw, hipY, _t1), hr = this.handTarget(tgt.R, tgt.body, pelYaw, hipY, _t2);
@@ -414,8 +476,9 @@
         place(this.uarm[i], sh, _k); place(this.farm[i], _k, end); this.hand[i].position.copy(end);
         const cw = this.cuffW[i];
         cw.position.copy(end);
-        cw.quaternion.setFromUnitVectors(Yax, _v5.copy(_k).sub(end).normalize());
-        cw.rotateX(this.flapW[i].x); cw.rotateZ(this.flapW[i].z);
+        this.hangW[i].step(dt, end, _hw);
+        _hp.copy(end).sub(_k).normalize();
+        cw.quaternion.setFromUnitVectors(Yax, this.hangW[i].dirFrom(end, _hp, 0.3, _v5).negate());
         if (this.poles) {
           const p = this.poles[i], showPole = key !== 'crash';
           p.visible = showPole;
@@ -442,6 +505,7 @@
   const _qa = new T.Quaternion(), _qb = new T.Quaternion(), _qc = new T.Quaternion();
   const _ax = new T.Vector3(), _eu = new T.Euler(0, 0, 0, 'YXZ');
   const _rt = new T.Vector3(), _qz = new T.Quaternion();
+  const _hv = new T.Vector3(), _hd = new T.Vector3(), _hw = new T.Vector3(), _hp = new T.Vector3();
   const _fw = new T.Vector3(), _tr = new T.Vector3(), _cr = new T.Vector3();
 
   /* How far the body is tipped onto its side, in the frame spinG lives in -
