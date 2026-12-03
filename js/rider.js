@@ -145,21 +145,21 @@
       }
       this.boots = [add(b, new T.BoxGeometry(0.12, 0.15, 0.28), dark), add(b, new T.BoxGeometry(0.12, 0.15, 0.28), dark)];
       /* legs + arms */
-      this.thigh = [add(b, cyl(0.098, 0.094), pants), add(b, cyl(0.098, 0.094), pants)];
-      this.shin = [add(b, cyl(0.094, 0.116), pants), add(b, cyl(0.094, 0.116), pants)];
-      this.uarm = [add(b, cyl(0.079, 0.074), jacket), add(b, cyl(0.079, 0.074), jacket)];
-      this.farm = [add(b, cyl(0.073, 0.062), jacket), add(b, cyl(0.073, 0.062), jacket)];
+      this.thigh = [add(b, cyl(0.142, 0.15), pants), add(b, cyl(0.142, 0.15), pants)];
+      this.shin = [add(b, cyl(0.15, 0.163), pants), add(b, cyl(0.15, 0.163), pants)];
+      this.uarm = [add(b, cyl(0.112, 0.112), jacket), add(b, cyl(0.112, 0.112), jacket)];
+      this.farm = [add(b, cyl(0.112, 0.092), jacket), add(b, cyl(0.112, 0.092), jacket)];
       this.hand = [add(b, new T.SphereGeometry(0.062, 8, 6), dark), add(b, new T.SphereGeometry(0.062, 8, 6), dark)];
       /* pelvis + torso + head */
       this.pelvis = new T.Group(); b.add(this.pelvis);
-      add(this.pelvis, new T.BoxGeometry(0.32, 0.2, 0.22), pants).position.y = 0.02;
+      add(this.pelvis, new T.BoxGeometry(0.36, 0.22, 0.26), pants).position.y = 0.02;
       this.torso = new T.Group(); this.torso.position.y = 0.08; this.pelvis.add(this.torso);
-      const chest = add(this.torso, new T.CylinderGeometry(0.196, 0.202, 0.5, 10), jacket); chest.position.y = 0.26; chest.scale.set(1.13, 1, 0.78);
+      const chest = add(this.torso, new T.CylinderGeometry(0.235, 0.275, 0.6, 8), jacket); chest.position.y = 0.24; chest.scale.set(1.1, 1, 0.84);
       if (L.pack) {
         const pk = add(this.torso, new T.BoxGeometry(0.26, 0.34, 0.15), this.mat(L.pack)); pk.position.set(0, 0.28, 0.17);
         add(this.torso, new T.BoxGeometry(0.2, 0.05, 0.04), dark).position.set(0, 0.36, 0.25);
       }
-      const sh = add(this.torso, new T.SphereGeometry(0.2, 10, 6), jacket); sh.position.y = 0.46; sh.scale.set(1.22, 0.51, 0.8);
+      const sh = add(this.torso, new T.SphereGeometry(0.245, 10, 6), jacket); sh.position.y = 0.47; sh.scale.set(1.18, 0.56, 0.86);
       add(this.torso, new T.BoxGeometry(0.27, 0.36, 0.15), gearM).position.set(0, 0.3, 0.17);
       this.headG = new T.Group(); this.headG.position.y = 0.69; this.headG.scale.set(1.3, 1.3, 1.3); this.torso.add(this.headG);
       add(this.headG, new T.SphereGeometry(0.108, 10, 8), skin);
@@ -175,21 +175,21 @@
       /* The loose edges. Everything above is the body; these are the parts
          that arrive a moment after it. */
       this.hemG = new T.Group(); this.hemG.position.y = 0.055; this.torso.add(this.hemG);
-      const hem = add(this.hemG, new T.CylinderGeometry(0.2, 0.238, 0.2, 10, 1, true), jacket);
-      hem.position.y = -0.085; hem.scale.set(1.12, 1, 0.82); hem.material.side = T.DoubleSide;
+      const hem = add(this.hemG, new T.CylinderGeometry(0.272, 0.3, 0.16, 8), jacket);
+      hem.position.y = -0.075; hem.scale.set(1.1, 1, 0.84);
       this.cuffW = [];                                  /* wrists */
       this.cuffA = [];                                  /* ankles */
       for (let i = 0; i < 2; i++) {
         const g = new T.Group(); b.add(g);
-        add(g, new T.CylinderGeometry(0.068, 0.088, 0.13, 8, 1, true), jacket).position.y = -0.065;
-        g.children[0].material.side = T.DoubleSide; this.cuffW.push(g);
+        add(g, new T.CylinderGeometry(0.112, 0.125, 0.12, 8), jacket).position.y = -0.052;
+        this.cuffW.push(g);
         const h2 = new T.Group(); b.add(h2);
-        add(h2, new T.CylinderGeometry(0.117, 0.142, 0.2, 9, 1, true), pants).position.y = -0.1;
-        h2.children[0].material.side = T.DoubleSide; this.cuffA.push(h2);
+        add(h2, new T.CylinderGeometry(0.163, 0.188, 0.2, 8), pants).position.y = -0.086;
+        this.cuffA.push(h2);
       }
-      this.flapH = new Flap(58, 7.5, 0.055, 0.62);
-      this.flapW = [new Flap(78, 8.5, 0.05, 0.75), new Flap(78, 8.5, 0.05, 0.75)];
-      this.flapA = [new Flap(66, 8, 0.05, 0.6), new Flap(66, 8, 0.05, 0.6)];
+      this.flapH = new Flap(42, 9.5, 0.03, 0.2);
+      this.flapW = [new Flap(52, 10, 0.034, 0.34), new Flap(52, 10, 0.034, 0.34)];
+      this.flapA = [new Flap(46, 10, 0.03, 0.3), new Flap(46, 10, 0.03, 0.3)];
       this.aw = new T.Vector3();                        /* apparent wind, body frame */
       if (this.opts.label) this.makeLabel(this.opts.label);
     }

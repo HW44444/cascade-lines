@@ -6,8 +6,8 @@
   const G = window.G;
   const g = 9.81, PI = Math.PI, TAU = PI * 2;
   const CHAIN = (G.CHAIN = 6);   // seconds on the snow before a combo banks
-  const SPIN = 7.4;   // rad/s while a spin key is held (about 425 deg/s)
-  const FLIP = 11.0;   // rad/s while a flip key is held
+  const SPIN = 5.6;   // rad/s while a spin key is held (about 320 deg/s)
+  const FLIP = 8.0;   // rad/s while a flip key is held
 
   const GRABS = (G.GRABS = {
     ski: { 1: 'Mute', 2: 'Safety', 3: 'Tail', 4: 'Japan' },
@@ -114,7 +114,7 @@
       const k = run.kapAt(this.s), jac = Math.max(0.35, 1 - k * this.x);
       const braking = iy > 0.3, tuck = iy < -0.3;
       this.braking = braking; this.tuck = tuck;
-      this.steer = G.damp(this.steer, ix, 9, dt);
+      this.steer = G.damp(this.steer, ix, 6.2, dt);   /* eases onto an edge instead of jumping onto it */
       const sp = G.clamp(this.v / 34, 0, 1);
       this.th += G.lerp(2.35, 0.9, sp) * (1 + this.eff.grip) * this.steer * (braking ? 1.25 : 1) * (tuck ? 0.72 : 1) * dt;
 
@@ -241,19 +241,19 @@
            it back the other way is not. There is a body's worth of angular
            momentum in it, and nothing in the air to push against. */
         const fighting = this.spinV !== 0 && tgt * this.spinV < 0;
-        this.spinV = G.damp(this.spinV, tgt, fighting ? 3.1 : 16, dt);
+        this.spinV = G.damp(this.spinV, tgt, fighting ? 2.8 : 11, dt);
       } else {
         const stop = this.bodyYaw + this.spinV * 0.15;
         const err = Math.round(stop / PI) * PI - this.bodyYaw;
         const corr = G.clamp(err * 4.4, -sr, sr);
         const want = G.lerp(this.spinV * 0.9, corr, auth);        /* momentum carries; the pull grows */
-        this.spinV = G.damp(this.spinV, want, 6 + 12 * auth, dt);
+        this.spinV = G.damp(this.spinV, want, 5 + 9 * auth, dt);
       }
 
       if (Math.abs(iy) > 0.25) {
         const rate = FLIP * (0.64 + 0.36 * this.spinCap);
         const tgt = iy * rate, fighting = this.flipV !== 0 && tgt * this.flipV < 0;
-        this.flipV = G.damp(this.flipV, tgt, fighting ? 3.4 : 16, dt); this.flipDir = iy > 0 ? 1 : -1;
+        this.flipV = G.damp(this.flipV, tgt, fighting ? 3.0 : 11, dt); this.flipDir = iy > 0 ? 1 : -1;
       } else {
         /* Let go of the flip and it takes the SHORTEST way to the nearest whole
            rotation - it never carries on round to find one. It used to: past
@@ -270,7 +270,7 @@
            the rotation on at the apex is how a release at 141 degrees used to
            add another 242 before it settled. The damp keeps the rate change
            smooth, so it does not snap into reverse. */
-        this.flipV = G.damp(this.flipV, G.clamp(err * 8, -FLIP, FLIP), 9, dt);
+        this.flipV = G.damp(this.flipV, G.clamp(err * 7, -FLIP, FLIP), 7, dt);
       }
       const dy = this.spinV * dt;
       this.bodyYaw += dy; this.spin += dy; this.flip += this.flipV * dt;
