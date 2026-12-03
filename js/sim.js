@@ -6,8 +6,8 @@
   const G = window.G;
   const g = 9.81, PI = Math.PI, TAU = PI * 2;
   const CHAIN = (G.CHAIN = 6);   // seconds on the snow before a combo banks
-  const SPIN = 5.6;   // rad/s while a spin key is held (about 320 deg/s)
-  const FLIP = 8.0;   // rad/s while a flip key is held
+  const SPIN = 6.5;   // rad/s while a spin key is held (about 372 deg/s)
+  const FLIP = 9.5;   // rad/s while a flip key is held
 
   const GRABS = (G.GRABS = {
     ski: { 1: 'Mute', 2: 'Safety', 3: 'Tail', 4: 'Japan' },
@@ -235,7 +235,7 @@
 
       if (Math.abs(ix) > 0.25) {
         /* The cap latched at takeoff sets how hard this one goes round. */
-        const rate = sr * (0.42 + 0.58 * this.spinCap);
+        const rate = sr * (0.52 + 0.48 * this.spinCap);
         const tgt = ix * rate;
         /* Winding a rotation up is quick; killing the one you have and sending
            it back the other way is not. There is a body's worth of angular
@@ -251,7 +251,7 @@
       }
 
       if (Math.abs(iy) > 0.25) {
-        const rate = FLIP * (0.64 + 0.36 * this.spinCap);
+        const rate = FLIP * (0.7 + 0.3 * this.spinCap);
         const tgt = iy * rate, fighting = this.flipV !== 0 && tgt * this.flipV < 0;
         this.flipV = G.damp(this.flipV, tgt, fighting ? 3.0 : 11, dt); this.flipDir = iy > 0 ? 1 : -1;
       } else {
