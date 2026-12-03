@@ -18,10 +18,10 @@
   const P = (o) => Object.assign({ hipY: 0.74, hipZ: 0, tPitch: -0.36, tYaw: 0, tRoll: 0, head: 0, L: [-0.34, 0.62, -0.3], R: [0.34, 0.62, -0.3], body: false, gA: 0, gB: 0, gC: 0 }, o);
   const POSES = {
     ski: {
-      ride: P({}),
+      ride: P({ hipY: 0.88, tPitch: -0.2 }),
       tuck: P({ hipY: 0.5, tPitch: -1.02, L: [-0.1, 0.5, -0.42], R: [0.1, 0.5, -0.42] }),
       charge: P({ hipY: 0.45, tPitch: -0.72, L: [-0.3, 0.4, -0.2], R: [0.3, 0.4, -0.2] }),
-      brake: P({ hipY: 0.6, tPitch: -0.2, L: [-0.46, 0.62, -0.1], R: [0.46, 0.66, -0.14] }),
+      brake: P({ hipY: 0.72, tPitch: -0.16, L: [-0.46, 0.62, -0.1], R: [0.46, 0.66, -0.14] }),
       air: P({ hipY: 0.6, tPitch: -0.3, L: [-0.52, 0.86, -0.1], R: [0.52, 0.86, -0.1] }),
       spin: P({ hipY: 0.5, tPitch: -0.5, L: [-0.2, 0.58, -0.26], R: [0.2, 0.58, -0.26] }),
       pop: P({ hipY: 0.87, tPitch: -0.08, L: [-0.34, 0.99, -0.06], R: [0.34, 0.99, -0.06] }),
@@ -35,10 +35,10 @@
       g4: P({ hipY: 0.42, tPitch: -0.5, tYaw: -0.55, L: [0.1, 0.18, 0.14], R: [0.52, 0.86, 0], body: true, gB: 0.2, gC: 0.5 }),
     },
     board: {
-      ride: P({ hipY: 0.7, tPitch: -0.24, tYaw: 0.45, head: 0.8, L: [-0.46, 0.62, -0.06], R: [0.44, 0.6, -0.02] }),
+      ride: P({ hipY: 0.84, tPitch: -0.2, tYaw: 0.45, head: 0.8, L: [-0.46, 0.62, -0.06], R: [0.44, 0.6, -0.02] }),
       tuck: P({ hipY: 0.5, tPitch: -0.5, tYaw: 0.5, head: 0.8, L: [-0.3, 0.42, -0.2], R: [0.24, 0.42, -0.18] }),
       charge: P({ hipY: 0.44, tPitch: -0.5, tYaw: 0.4, head: 0.8, L: [-0.4, 0.4, -0.1], R: [0.4, 0.4, -0.1] }),
-      brake: P({ hipY: 0.58, tPitch: 0.0, tYaw: 0.2, head: 0.7, L: [-0.5, 0.66, -0.1], R: [0.5, 0.64, -0.1] }),
+      brake: P({ hipY: 0.7, tPitch: 0.0, tYaw: 0.2, head: 0.7, L: [-0.5, 0.66, -0.1], R: [0.5, 0.64, -0.1] }),
       air: P({ hipY: 0.56, tPitch: -0.2, tYaw: 0.3, head: 0.7, L: [-0.54, 0.84, 0], R: [0.54, 0.8, 0] }),
       spin: P({ hipY: 0.48, tPitch: -0.36, tYaw: 0.2, head: 0.6, L: [-0.24, 0.56, -0.2], R: [0.24, 0.56, -0.2] }),
       pop: P({ hipY: 0.85, tPitch: -0.06, tYaw: 0.34, head: 0.6, L: [-0.38, 0.96, 0.04], R: [0.38, 0.94, 0.04] }),
@@ -147,7 +147,7 @@
       this.n = new T.Vector3(0, 1, 0); this.lean = 0; this.leanV = 0; this.brakeYaw = 0; this.pitchBack = 0;
       this.airing = false; this.reland = 0; this.relandD = 0; this.relandQ = new T.Quaternion();
       this.spot = 0; this.twist = 0; this.prep = 0;
-      this.lag = 0; this.lagV = 0; this.prevSteer = 0; this.bob = 0; this.bobV = 0;
+      this.lag = 0; this.lagV = 0; this.prevSteer = 0; this.sink = 0; this.sinkV = 0;
       this.hipLat = 0; this.counter = 0; this.headLook = 0; this.plant = 0; this.plantSide = 1; this.lastSteer = 0; this.bob = 0;
       this.crashRot = new T.Vector3(); this.crashVel = new T.Vector3();
       this.pose = {}; NUMKEYS.forEach((k) => (this.pose[k] = POSES[gear].ride[k]));
@@ -384,7 +384,9 @@
       let hipY = pose.hipY;
       if (ground && sim.landT < 0.35) hipY -= 0.26 * sim.landHard * (1 - sim.landT / 0.35);
       if (ground && sim.charging) hipY -= 0.06 * sim.charge;
-      if (ground) hipY += Math.sin(this.bob) * 0.012 * (0.3 + spd) - Math.abs(this.lean) * 0.07;
+      /* Low over the skis at speed, tall when cruising, and riding the
+         flex/extend spring through every turn. */
+      if (ground) hipY += Math.sin(this.bob) * 0.012 * (0.3 + spd) + this.sink - spd * 0.075;
       else if (st === 'air') hipY += this.prep * 0.05;
       hipY = Math.max(0.36, hipY);
 
@@ -403,10 +405,16 @@
         this.lagV += (G.clamp(-ds * 0.035, -0.5, 0.5) - this.lag) * 46 * Math.min(dt, 0.033);
         this.lagV *= Math.exp(-7.5 * Math.min(dt, 0.033));
         this.lag += this.lagV * Math.min(dt, 0.033);
-        /* and the same for the weight dropping into a turn */
-        this.bobV += (G.clamp(Math.abs(sim.steer || 0) * -0.05, -0.1, 0) - this.bob) * 34 * Math.min(dt, 0.033);
-        this.bobV *= Math.exp(-6.5 * Math.min(dt, 0.033));
-        this.bob += this.bobV * Math.min(dt, 0.033);
+        /* Flexion and extension, which is the rhythm of actual skiing. You
+           sink through the belly of a turn as the ski loads up, and you come
+           back up to release the edge. Sprung and lightly damped on purpose:
+           coming off a hard edge the hip rises PAST standing before it settles,
+           and that rebound is the extension. A skier who stays at one height is
+           a skier in a permanent squat. */
+        const h2 = Math.min(dt, 0.033);
+        this.sinkV += (-0.15 * Math.abs(sim.steer || 0) - this.sink) * 52 * h2;
+        this.sinkV *= Math.exp(-4.1 * h2);
+        this.sink += this.sinkV * h2;
       }
       this.torso.rotation.set(pose.tPitch, pose.tYaw + (ground ? this.counter : 0) + this.twist + (ground ? this.lag : 0),
         pose.tRoll - this.lean * 0.5, 'YXZ');
