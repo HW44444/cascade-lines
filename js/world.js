@@ -1095,6 +1095,7 @@
       const m = new T.Points(g, this.own(new T.PointsMaterial({ color: 0xffffff, size: 0.16, transparent: true, opacity: 0.9, depthWrite: false, map: this.own(glowTexture()), fog: false })));
       m.frustumCulled = false; this.scene.add(m); this.flakes = { m, pos, n, off: new T.Vector3() };
       this.wind = this.sky.wind || 0.4;
+      if (G.Wind) G.Wind.fromSky(this.sky);
     }
 
     update(dt, camera, riderS, time, riderPos) {
@@ -1103,6 +1104,7 @@
       for (const b of this.treeBands) b.visible = b.userData.s1 > riderS - 200 && b.userData.s0 < riderS + Math.min(far, 1700);
       this.dome.position.copy(camera.position);
       this.rings.position.set(camera.position.x, camera.position.y * 0.82 - 260, camera.position.z);
+      if (G.Wind) G.Wind.step(time);
       this.updateLift(time);
       if (this.boxMeshes || this.hazG) this.stepParty(dt, time);
       for (const m of this.orbMeshes) {

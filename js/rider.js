@@ -71,6 +71,30 @@
     mesh.quaternion.setFromUnitVectors(Yax, _v4.copy(b).sub(a).normalize());
   }
 
+  /* A piece of loose cloth - a hem, a cuff - as two angles on a spring.
+     Nothing is simulated per vertex; a hem only ever reads as one swinging
+     panel anyway, and at eight of these per rider it has to stay cheap. The
+     spring is what sells it: the cloth arrives late and overshoots, which is
+     the whole difference between fabric and a painted-on trouser. */
+  class Flap {
+    constructor(stiff, damp, gain, lim) {
+      this.x = 0; this.z = 0; this.vx = 0; this.vz = 0;
+      this.stiff = stiff; this.damp = damp; this.gain = gain; this.lim = lim;
+    }
+    /* ax, az: what the cloth is being pushed by, in the body's own frame. */
+    step(dt, ax, az) {
+      const tx = G.clamp(ax * this.gain, -this.lim, this.lim);
+      const tz = G.clamp(az * this.gain, -this.lim, this.lim);
+      const h = Math.min(dt, 0.033);                       /* a long frame must not blow it up */
+      this.vx += (tx - this.x) * this.stiff * h;
+      this.vz += (tz - this.z) * this.stiff * h;
+      const k = Math.exp(-this.damp * h);
+      this.vx *= k; this.vz *= k;
+      this.x += this.vx * h; this.z += this.vz * h;
+    }
+    applyTo(o, bx, bz) { o.rotation.x = bx + this.x; o.rotation.z = bz + this.z; }
+  }
+
   class Rider {
     constructor(gear, look, opts) {
       this.gear = gear; this.look = look || G.LOOKS[0]; this.opts = opts || {};
@@ -121,21 +145,21 @@
       }
       this.boots = [add(b, new T.BoxGeometry(0.12, 0.15, 0.28), dark), add(b, new T.BoxGeometry(0.12, 0.15, 0.28), dark)];
       /* legs + arms */
-      this.thigh = [add(b, cyl(0.085, 0.07), pants), add(b, cyl(0.085, 0.07), pants)];
-      this.shin = [add(b, cyl(0.07, 0.06), pants), add(b, cyl(0.07, 0.06), pants)];
-      this.uarm = [add(b, cyl(0.065, 0.055), jacket), add(b, cyl(0.065, 0.055), jacket)];
-      this.farm = [add(b, cyl(0.055, 0.045), jacket), add(b, cyl(0.055, 0.045), jacket)];
+      this.thigh = [add(b, cyl(0.098, 0.094), pants), add(b, cyl(0.098, 0.094), pants)];
+      this.shin = [add(b, cyl(0.094, 0.116), pants), add(b, cyl(0.094, 0.116), pants)];
+      this.uarm = [add(b, cyl(0.079, 0.074), jacket), add(b, cyl(0.079, 0.074), jacket)];
+      this.farm = [add(b, cyl(0.073, 0.062), jacket), add(b, cyl(0.073, 0.062), jacket)];
       this.hand = [add(b, new T.SphereGeometry(0.062, 8, 6), dark), add(b, new T.SphereGeometry(0.062, 8, 6), dark)];
       /* pelvis + torso + head */
       this.pelvis = new T.Group(); b.add(this.pelvis);
       add(this.pelvis, new T.BoxGeometry(0.32, 0.2, 0.22), pants).position.y = 0.02;
       this.torso = new T.Group(); this.torso.position.y = 0.08; this.pelvis.add(this.torso);
-      const chest = add(this.torso, new T.CylinderGeometry(0.185, 0.155, 0.5, 10), jacket); chest.position.y = 0.26; chest.scale.set(1.12, 1, 0.74);
+      const chest = add(this.torso, new T.CylinderGeometry(0.196, 0.202, 0.5, 10), jacket); chest.position.y = 0.26; chest.scale.set(1.13, 1, 0.78);
       if (L.pack) {
         const pk = add(this.torso, new T.BoxGeometry(0.26, 0.34, 0.15), this.mat(L.pack)); pk.position.set(0, 0.28, 0.17);
         add(this.torso, new T.BoxGeometry(0.2, 0.05, 0.04), dark).position.set(0, 0.36, 0.25);
       }
-      const sh = add(this.torso, new T.SphereGeometry(0.19, 10, 6), jacket); sh.position.y = 0.46; sh.scale.set(1.2, 0.5, 0.78);
+      const sh = add(this.torso, new T.SphereGeometry(0.2, 10, 6), jacket); sh.position.y = 0.46; sh.scale.set(1.22, 0.51, 0.8);
       add(this.torso, new T.BoxGeometry(0.27, 0.36, 0.15), gearM).position.set(0, 0.3, 0.17);
       this.headG = new T.Group(); this.headG.position.y = 0.69; this.headG.scale.set(1.3, 1.3, 1.3); this.torso.add(this.headG);
       add(this.headG, new T.SphereGeometry(0.108, 10, 8), skin);
@@ -148,6 +172,25 @@
       }
       const gog = add(this.headG, new T.BoxGeometry(0.2, 0.075, 0.08), this.mat('#ff8a2b')); gog.position.set(0, 0.012, -0.085);
       add(this.headG, new T.BoxGeometry(0.235, 0.05, 0.2), dark).position.set(0, 0.012, 0.0);
+      /* The loose edges. Everything above is the body; these are the parts
+         that arrive a moment after it. */
+      this.hemG = new T.Group(); this.hemG.position.y = 0.055; this.torso.add(this.hemG);
+      const hem = add(this.hemG, new T.CylinderGeometry(0.2, 0.238, 0.2, 10, 1, true), jacket);
+      hem.position.y = -0.085; hem.scale.set(1.12, 1, 0.82); hem.material.side = T.DoubleSide;
+      this.cuffW = [];                                  /* wrists */
+      this.cuffA = [];                                  /* ankles */
+      for (let i = 0; i < 2; i++) {
+        const g = new T.Group(); b.add(g);
+        add(g, new T.CylinderGeometry(0.068, 0.088, 0.13, 8, 1, true), jacket).position.y = -0.065;
+        g.children[0].material.side = T.DoubleSide; this.cuffW.push(g);
+        const h2 = new T.Group(); b.add(h2);
+        add(h2, new T.CylinderGeometry(0.117, 0.142, 0.2, 9, 1, true), pants).position.y = -0.1;
+        h2.children[0].material.side = T.DoubleSide; this.cuffA.push(h2);
+      }
+      this.flapH = new Flap(58, 7.5, 0.055, 0.62);
+      this.flapW = [new Flap(78, 8.5, 0.05, 0.75), new Flap(78, 8.5, 0.05, 0.75)];
+      this.flapA = [new Flap(66, 8, 0.05, 0.6), new Flap(66, 8, 0.05, 0.6)];
+      this.aw = new T.Vector3();                        /* apparent wind, body frame */
       if (this.opts.label) this.makeLabel(this.opts.label);
     }
     dispose() {
@@ -328,6 +371,20 @@
         this.boots[0].quaternion.copy(this.skis[0].quaternion); this.boots[1].quaternion.copy(this.skis[1].quaternion);
       }
       /* legs */
+      /* What the air is doing to the cloth, in the rider's own frame. Mostly
+         this is their own speed - bomb a run on a still day and the kit streams
+         just as hard as standing in a gale - but a crosswind pushes it sideways
+         and falling fast lifts it. */
+      {
+        const W = G.Wind; if (W) W.step(time);
+        const sh2 = Math.sin(heading), ch = Math.cos(heading);
+        const along = W ? W.v.x * sh2 + W.v.z * ch : 0;
+        const cross = W ? W.v.x * ch - W.v.z * sh2 : 0;
+        const ax = -(sim.v - along) - (sim.vy || 0) * 0.3, az = cross;
+        this.flapH.step(dt, ax * 0.85, az * 0.85);
+        for (let i = 0; i < 2; i++) { this.flapW[i].step(dt, ax, az); this.flapA[i].step(dt, ax, az); }
+        this.flapH.applyTo(this.hemG, 0, 0);
+      }
       const hint = _h1.set(0, 0.25, -1).applyAxisAngle(Yax, pelYaw);
       for (let i = 0; i < 2; i++) {
         const hip = _a.set(i ? 0.1 : -0.1, -0.02, 0).applyMatrix4(this.pelvis.matrix);
@@ -335,6 +392,11 @@
         _c.copy(foot); _c.y += 0.06;
         const end = ik(hip, _c, 0.43, 0.43, hint, _k);
         place(this.thigh[i], hip, _k); place(this.shin[i], _k, end);
+        /* the trouser stacked over the boot, hanging a beat behind the leg */
+        const ca = this.cuffA[i];
+        ca.position.copy(end);
+        ca.quaternion.setFromUnitVectors(Yax, _v5.copy(_k).sub(end).normalize());
+        ca.rotateX(this.flapA[i].x); ca.rotateZ(this.flapA[i].z);
       }
       /* arms */
       const hl = this.handTarget(tgt.L, tgt.body, pelYaw, hipY, _t1), hr = this.handTarget(tgt.R, tgt.body, pelYaw, hipY, _t2);
@@ -350,6 +412,10 @@
         const sh = _a.set(i ? 0.21 : -0.21, 0.45, 0).applyMatrix4(this.torso.matrix).applyMatrix4(this.pelvis.matrix);
         const end = ik(sh, i ? this.handR : this.handL, 0.3, 0.29, eh, _k);
         place(this.uarm[i], sh, _k); place(this.farm[i], _k, end); this.hand[i].position.copy(end);
+        const cw = this.cuffW[i];
+        cw.position.copy(end);
+        cw.quaternion.setFromUnitVectors(Yax, _v5.copy(_k).sub(end).normalize());
+        cw.rotateX(this.flapW[i].x); cw.rotateZ(this.flapW[i].z);
         if (this.poles) {
           const p = this.poles[i], showPole = key !== 'crash';
           p.visible = showPole;
