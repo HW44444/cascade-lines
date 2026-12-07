@@ -2,6 +2,37 @@
 (function () {
   'use strict';
   const G = window.G, T = window.THREE;
+
+  /* The physical rider. Rapier is 2 MB and most of a session never leaves the
+     menu, so it is fetched on the first frame that actually wants a body and
+     the rig carries on posing until it lands. Nothing waits on it. */
+  let RAP = null, rapPending = false;
+  function rapier() {
+    if (RAP || rapPending) return RAP;
+    rapPending = true;
+    import('../vendor/rapier.js')
+      .then((m) => m.init().then(() => { RAP = m; }))
+      .catch((e) => { G.ragErr = String((e && e.message) || e); });
+    return null;
+  }
+  /* Which segments are physical, and how much of their answer to take. Left on
+     G so it can be turned down to nothing at runtime and compared. */
+  G.rag = G.rag || { on: true, blend: 1, dyn: [
+    'chest', 'head',
+    'thighL', 'shinL', 'thighR', 'shinR',
+    'uarmL', 'farmL', 'uarmR', 'farmR',
+  ] };
+  /* The feet stay pinned: a boot is rigid and the ski decides where it is, so
+     the ankle is not a thing the body gets to have an opinion about. The
+     pelvis is pinned for the same reason one level up - the run says where the
+     rider is. Everything between them is free.
+     The joint point each segment decides the position of: */
+  const POINTOF = {
+    chest: 'sh', head: 'head',
+    thighL: 'kneeL', shinL: 'ankL', thighR: 'kneeR', shinR: 'ankR',
+    uarmL: 'elbL', farmL: 'handL', uarmR: 'elbR', farmR: 'handR',
+  };
+
   const Yax = new T.Vector3(0, 1, 0), ZAX = new T.Vector3(0, 0, 1);
   const PI = Math.PI, TAU = Math.PI * 2;
 
@@ -152,6 +183,18 @@
       this.crashRot = new T.Vector3(); this.crashVel = new T.Vector3();
       this.pose = {}; NUMKEYS.forEach((k) => (this.pose[k] = POSES[gear].ride[k]));
       this.handL = new T.Vector3(-0.34, 0.62, -0.3); this.handR = new T.Vector3(0.34, 0.62, -0.3);
+      /* Three copies of one skeleton: S as the rig poses it (body space), W the
+         same lifted into the world for the physics, R2 what came back. */
+      this.S = {}; this.W = {}; this.R2 = {};
+      for (const [k] of (G.RAGREAD || [])) { this.S[k] = new T.Vector3(); this.W[k] = new T.Vector3(); this.R2[k] = new T.Vector3(); }
+      this.qmap = { chest: new T.Quaternion(), head: new T.Quaternion(), footL: new T.Quaternion(), footR: new T.Quaternion() };
+      /* the same, one frame back, so substeps can walk between them */
+      this.W0 = {}; this.Wi = {}; for (const [k] of (G.RAGREAD || [])) { this.W0[k] = new T.Vector3(); this.Wi[k] = new T.Vector3(); }
+      this.qi = { chest: new T.Quaternion(), head: new T.Quaternion(), footL: new T.Quaternion(), footR: new T.Quaternion() };
+      this.q0 = { chest: new T.Quaternion(), head: new T.Quaternion(), footL: new T.Quaternion(), footR: new T.Quaternion(), root: new T.Quaternion() };
+      this.warm = false;
+      this.pacc = 0; this.rag = null; this.pw = null; this.take = [];
+      this.acc = new T.Vector3(); this.pPrev = null; this.vPrev = null;
       this.mats = [];
       this.build();
     }
@@ -237,6 +280,7 @@
       if (this.opts.label) this.makeLabel(this.opts.label);
     }
     dispose() {
+      if (this.pw) { try { this.pw.free(); } catch (e) { /* already gone */ } this.pw = null; this.rag = null; }
       this.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
       this.mats.forEach((m) => m.dispose());
       if (this.label) { this.label.material.dispose(); this.labelTex.dispose(); }
@@ -438,7 +482,48 @@
         this.boots[0].position.copy(footL); this.boots[1].position.copy(footR);
         this.boots[0].quaternion.copy(this.skis[0].quaternion); this.boots[1].quaternion.copy(this.skis[1].quaternion);
       }
-      /* legs */
+      /* ---- the posed skeleton ------------------------------------------
+         Everything below used to compute a joint and draw it in the same
+         breath. It is gathered first now, because the body gets a say in it
+         between the two: the rig proposes a skeleton, the physics argues, and
+         only then does anything get drawn. Same points either way, so the
+         meshes, cloth and cuffs below never learn which one they got. */
+      const S = this.S;
+      const hint = _h1.set(0, 0.25, -1).applyAxisAngle(Yax, pelYaw);
+      for (let i = 0; i < 2; i++) {
+        const hip = _a.set(i ? 0.1 : -0.1, -0.02, 0).applyMatrix4(this.pelvis.matrix);
+        const foot = i ? footR : footL;
+        _c.copy(foot); _c.y += 0.06;
+        const end = ik(hip, _c, 0.43, 0.43, hint, _k);
+        (i ? S.hipR : S.hipL).copy(hip);
+        (i ? S.kneeR : S.kneeL).copy(_k);
+        (i ? S.ankR : S.ankL).copy(end);
+      }
+      const hl = this.handTarget(tgt.L, tgt.body, pelYaw, hipY, _t1), hr = this.handTarget(tgt.R, tgt.body, pelYaw, hipY, _t2);
+      if (gear === 'ski' && this.plant > 0 && ground) {
+        const h = this.plantSide > 0 ? hr : hl;
+        h.z -= this.plant * 0.34; h.y -= this.plant * 0.1; h.x += this.plantSide * this.plant * 0.08;
+      }
+      const hk = key === 'crash' ? 5 : 12;
+      this.handL.x = G.damp(this.handL.x, hl.x, hk, dt); this.handL.y = G.damp(this.handL.y, hl.y, hk, dt); this.handL.z = G.damp(this.handL.z, hl.z, hk, dt);
+      this.handR.x = G.damp(this.handR.x, hr.x, hk, dt); this.handR.y = G.damp(this.handR.y, hr.y, hk, dt); this.handR.z = G.damp(this.handR.z, hr.z, hk, dt);
+      const eh = _h1.set(0, -1, 0.5).applyAxisAngle(Yax, pelYaw + pose.tYaw);
+      for (let i = 0; i < 2; i++) {
+        const sh = _a.set(i ? 0.21 : -0.21, 0.45, 0).applyMatrix4(this.torso.matrix).applyMatrix4(this.pelvis.matrix);
+        const end = ik(sh, i ? this.handR : this.handL, 0.3, 0.29, eh, _k);
+        (i ? S.shR : S.shL).copy(sh);
+        (i ? S.elbR : S.elbL).copy(_k);
+        (i ? S.handR : S.handL).copy(end);
+      }
+      S.hip.set(0, -0.02, 0).applyMatrix4(this.pelvis.matrix);
+      S.sh.set(0, 0.45, 0).applyMatrix4(this.torso.matrix).applyMatrix4(this.pelvis.matrix);
+      S.head.set(0, 0.69, 0).applyMatrix4(this.torso.matrix).applyMatrix4(this.pelvis.matrix);
+      S.footL.copy(footL); S.footR.copy(footR);
+
+      this.poseKey = key;
+      this.physical(dt);
+
+      /* ---- and now draw whatever the two of them agreed on --------------- */
       /* What the air is doing to the cloth, in the rider's own frame. Mostly
          this is their own speed - bomb a run on a still day and the kit streams
          just as hard as standing in a gale - but a crosswind pushes it sideways
@@ -454,38 +539,23 @@
         /* the same air, in world space, for the hanging pieces */
         _hw.set(Math.sin(heading) * ax + ch * az, -(sim.vy || 0) * 0.25, ch * ax - Math.sin(heading) * az);
       }
-      const hint = _h1.set(0, 0.25, -1).applyAxisAngle(Yax, pelYaw);
       for (let i = 0; i < 2; i++) {
-        const hip = _a.set(i ? 0.1 : -0.1, -0.02, 0).applyMatrix4(this.pelvis.matrix);
-        const foot = i ? footR : footL;
-        _c.copy(foot); _c.y += 0.06;
-        const end = ik(hip, _c, 0.43, 0.43, hint, _k);
-        place(this.thigh[i], hip, _k); place(this.shin[i], _k, end);
+        const hip = i ? S.hipR : S.hipL, knee = i ? S.kneeR : S.kneeL, end = i ? S.ankR : S.ankL;
+        place(this.thigh[i], hip, knee); place(this.shin[i], knee, end);
         /* the trouser stacked over the boot, hanging a beat behind the leg */
         const ca = this.cuffA[i];
         ca.position.copy(end);
         this.hangA[i].step(dt, end, _hw);
-        _hp.copy(end).sub(_k).normalize();                      /* on down the leg */
+        _hp.copy(end).sub(knee).normalize();                    /* on down the leg */
         ca.quaternion.setFromUnitVectors(Yax, this.hangA[i].dirFrom(end, _hp, 0.5, _v5).negate());
       }
-      /* arms */
-      const hl = this.handTarget(tgt.L, tgt.body, pelYaw, hipY, _t1), hr = this.handTarget(tgt.R, tgt.body, pelYaw, hipY, _t2);
-      if (gear === 'ski' && this.plant > 0 && ground) {
-        const h = this.plantSide > 0 ? hr : hl;
-        h.z -= this.plant * 0.34; h.y -= this.plant * 0.1; h.x += this.plantSide * this.plant * 0.08;
-      }
-      const hk = key === 'crash' ? 5 : 12;
-      this.handL.x = G.damp(this.handL.x, hl.x, hk, dt); this.handL.y = G.damp(this.handL.y, hl.y, hk, dt); this.handL.z = G.damp(this.handL.z, hl.z, hk, dt);
-      this.handR.x = G.damp(this.handR.x, hr.x, hk, dt); this.handR.y = G.damp(this.handR.y, hr.y, hk, dt); this.handR.z = G.damp(this.handR.z, hr.z, hk, dt);
-      const eh = _h1.set(0, -1, 0.5).applyAxisAngle(Yax, pelYaw + pose.tYaw);
       for (let i = 0; i < 2; i++) {
-        const sh = _a.set(i ? 0.21 : -0.21, 0.45, 0).applyMatrix4(this.torso.matrix).applyMatrix4(this.pelvis.matrix);
-        const end = ik(sh, i ? this.handR : this.handL, 0.3, 0.29, eh, _k);
-        place(this.uarm[i], sh, _k); place(this.farm[i], _k, end); this.hand[i].position.copy(end);
+        const sh = i ? S.shR : S.shL, elb = i ? S.elbR : S.elbL, end = i ? S.handR : S.handL;
+        place(this.uarm[i], sh, elb); place(this.farm[i], elb, end); this.hand[i].position.copy(end);
         const cw = this.cuffW[i];
         cw.position.copy(end);
         this.hangW[i].step(dt, end, _hw);
-        _hp.copy(end).sub(_k).normalize();
+        _hp.copy(end).sub(elb).normalize();
         cw.quaternion.setFromUnitVectors(Yax, this.hangW[i].dirFrom(end, _hp, 0.3, _v5).negate());
         if (this.poles) {
           const p = this.poles[i], showPole = key !== 'crash';
@@ -499,6 +569,128 @@
         }
       }
     }
+
+    physInit() {
+      if (this.rag || !rapier()) return;
+      this.pw = new RAP.World({ x: 0, y: -9.81, z: 0 });
+      this.pw.timestep = 1 / 120;
+      this.rag = new G.Ragdoll(RAP, this.pw);
+      this.body.updateWorldMatrix(true, false);
+      _mw.copy(this.body.matrixWorld);
+      const o0 = this.root.position;
+      _mw.elements[12] -= o0.x; _mw.elements[13] -= o0.y; _mw.elements[14] -= o0.z;
+      this.rag.build(_v6.copy(this.S.hip).applyMatrix4(_mw));
+      const dyn = (G.rag && G.rag.dyn) || [];
+      this.rag.setDyn(dyn); this.warm = false;
+      this.take = dyn.map((n) => POINTOF[n]).filter((k) => k && this.S[k]);
+      this.pacc = 0;
+    }
+
+    /* Let the body argue with the pose. The rig works in its own space, which
+       has already been spun and tilted; the physics works in the world, and
+       that is deliberate - a rider who spins really does throw their arms out,
+       and borrowing the world's frame means that comes free instead of being
+       written by hand. The points go up, the body answers, the answer comes
+       back down, and only the segments that were given a vote are taken. */
+    physical(dt) {
+      const cfg = G.rag;
+      if (!cfg || !cfg.on) return;
+      if (!this.rag) { this.physInit(); if (!this.rag) return; }
+      const S = this.S, W = this.W;
+      this.body.updateWorldMatrix(true, false);
+      /* The body runs in a frame that travels with the rider but does not turn
+         with them. Running it in the world instead means the trunk is a
+         kinematic body teleporting twenty centimetres a step, and no joint
+         solver holds a dynamic arm onto that - the shoulders were pulling
+         apart by a sixth of a metre at speed, and worse the faster you went.
+         Here the trunk barely moves, so the joints stay shut; the frame still
+         does not rotate, so a spin is a real rotation and throws the arms out
+         on its own rather than by some hand-written force. The one thing a
+         travelling frame owes you is its own acceleration, and that is just
+         gravity by another name - see gvec below. */
+      _mw.copy(this.body.matrixWorld);
+      const o = this.root.position;
+      _mw.elements[12] -= o.x; _mw.elements[13] -= o.y; _mw.elements[14] -= o.z;
+      const M = _mw;
+      for (const k in W) W[k].copy(S[k]).applyMatrix4(M);
+
+      _qh.setFromRotationMatrix(M);
+      _qr.copy(_qh).multiply(this.pelvis.quaternion);          /* pelvis, in the world */
+      _qt.copy(_qr).multiply(this.torso.quaternion);
+      this.qmap.chest.copy(_qt);
+      this.qmap.head.copy(_qt).multiply(this.headG.quaternion);
+      this.qmap.footL.copy(_qh).multiply(this.boots[0].quaternion);
+      this.qmap.footR.copy(_qh).multiply(this.boots[1].quaternion);
+
+      /* What the rider actually feels. A skier standing on snow feels a full
+         g and their muscles hold their arms up against it; the same skier off
+         a lip feels nothing at all, and their arms float. Differentiating the
+         hips twice gives that for free, landings included, where the load
+         briefly goes well past one g. */
+      _v7.copy(S.hip).applyMatrix4(this.body.matrixWorld);   /* true world hips, for acceleration */
+      if (this.pPrev && dt > 1e-4) {
+        _v8.copy(_v7).sub(this.pPrev).divideScalar(dt);
+        if (this.vPrev) this.acc.lerp(_v9.copy(_v8).sub(this.vPrev).divideScalar(dt), 0.3);
+        (this.vPrev || (this.vPrev = new T.Vector3())).copy(_v8);
+      }
+      (this.pPrev || (this.pPrev = new T.Vector3())).copy(_v7);
+      this.rag.gvec.set(-this.acc.x, -9.81 - this.acc.y, -this.acc.z);
+      /* and the bodies themselves fall at that rate, not the world's */
+      this.pw.gravity = this.rag.gvec;
+
+      /* Fixed steps, like the sim. A physics step that takes the frame time is
+         a physics step whose stiffness depends on the frame rate. */
+      this.pacc += Math.min(dt, 0.1);
+      const h = 1 / 120;
+      let n = 0; while (this.pacc >= h * (n + 1) && n < 4) n++;
+      this.pacc -= n * h; if (this.pacc > h) this.pacc = 0;
+      if (!n) return;
+      /* Walk the trunk from where it was to where it is, one substep at a
+         time. Handing every substep the same destination makes a kinematic
+         body lurch and then stand still - Rapier reads its velocity from how
+         far it moved - and at twenty metres a second that square wave tears
+         the arms off. */
+      const W0 = this.W0, q0 = this.q0, Wi = this.Wi, qi = this.qi;
+      /* A jump in the hips means the rider was moved rather than skied there:
+         start of a run, a respawn, a restart. Walk the body to a place it was
+         never at and the joints tear. */
+      if (!this.warm || W.hip.distanceTo(W0.hip) > 1.2) {
+        this.rag.snap(W, _qr, this.qmap, null);
+        for (const key in W0) W0[key].copy(W[key]);
+        for (const key in qi) q0[key].copy(this.qmap[key]);
+        q0.root.copy(_qr); this.warm = true; this.dev = 0;
+        return;
+      }
+      for (let k = 1; k <= n; k++) {
+        const u = k / n;
+        {
+          for (const key in Wi) Wi[key].copy(W0[key]).lerp(W[key], u);
+          for (const key in qi) qi[key].copy(q0[key]).slerp(this.qmap[key], u);
+          _qw.copy(q0.root).slerp(_qr, u);
+          this.rag.sync(Wi, _qw, qi, 1, h);
+        }
+        this.pw.step();
+      }
+      for (const key in W0) W0[key].copy(W[key]);
+      for (const key in qi) q0[key].copy(this.qmap[key]);
+      q0.root.copy(_qr); this.warm = true;
+
+      this.rag.read(this.R2);
+      _mi.copy(M).invert();
+      const b = cfg.blend;
+      let dev = 0;
+      for (let i = 0; i < this.take.length; i++) {
+        const k = this.take[i];
+        _v6.copy(this.R2[k]).applyMatrix4(_mi);
+        const d = _v6.distanceTo(S[k]);
+        if (d > dev) { dev = d; (this.devv || (this.devv = new T.Vector3())).copy(_v6).sub(S[k]); this.devk = k; }
+        S[k].lerp(_v6, b);
+      }
+      /* how far the body ended up from what the rig asked for - the number to
+         watch when deciding whether a limb is alive or merely loose */
+      this.dev = dev;
+    }
+
     handTarget(h, bodySpace, pelYaw, hipY, out) {
       if (bodySpace && h[1] < 0.45) return out.set(h[0], h[1], h[2]);
       out.set(h[0], 0, h[2]).applyAxisAngle(Yax, pelYaw + this.pose.tYaw * 0.6);
@@ -511,6 +703,9 @@
     }
   }
   const _qa = new T.Quaternion(), _qb = new T.Quaternion(), _qc = new T.Quaternion();
+  const _qh = new T.Quaternion(), _qr = new T.Quaternion(), _qt = new T.Quaternion(), _qw = new T.Quaternion();
+  const _mw = new T.Matrix4();
+  const _v6 = new T.Vector3(), _v7 = new T.Vector3(), _v8 = new T.Vector3(), _v9 = new T.Vector3(), _mi = new T.Matrix4();
   const _ax = new T.Vector3(), _eu = new T.Euler(0, 0, 0, 'YXZ');
   const _rt = new T.Vector3(), _qz = new T.Quaternion();
   const _hv = new T.Vector3(), _hd = new T.Vector3(), _hw = new T.Vector3(), _hp = new T.Vector3();
