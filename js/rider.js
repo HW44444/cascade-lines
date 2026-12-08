@@ -66,10 +66,13 @@
       g4: P({ hipY: 0.42, tPitch: -0.5, tYaw: -0.55, L: [0.1, 0.18, 0.14], R: [0.52, 0.86, 0], body: true, gB: 0.2, gC: 0.5 }),
     },
     board: {
-      ride: P({ hipY: 0.84, tPitch: -0.2, tYaw: 0.45, head: 0.8, L: [-0.46, 0.62, -0.06], R: [0.44, 0.6, -0.02] }),
+      /* Hands forward and apart. A skier carries them out in front where they
+         can plant without reaching, and nothing says "standing on skis"
+         rather than "skiing" faster than hands hanging by the hips. */
+      ride: P({ hipY: 0.84, tPitch: -0.2, tYaw: 0.45, head: 0.8, L: [-0.5, 0.68, -0.34], R: [0.48, 0.66, -0.3] }),
       tuck: P({ hipY: 0.5, tPitch: -0.5, tYaw: 0.5, head: 0.8, L: [-0.3, 0.42, -0.2], R: [0.24, 0.42, -0.18] }),
-      charge: P({ hipY: 0.44, tPitch: -0.5, tYaw: 0.4, head: 0.8, L: [-0.4, 0.4, -0.1], R: [0.4, 0.4, -0.1] }),
-      brake: P({ hipY: 0.7, tPitch: 0.0, tYaw: 0.2, head: 0.7, L: [-0.5, 0.66, -0.1], R: [0.5, 0.64, -0.1] }),
+      charge: P({ hipY: 0.44, tPitch: -0.5, tYaw: 0.4, head: 0.8, L: [-0.44, 0.46, -0.3], R: [0.44, 0.46, -0.3] }),
+      brake: P({ hipY: 0.7, tPitch: 0.0, tYaw: 0.2, head: 0.7, L: [-0.54, 0.7, -0.26], R: [0.54, 0.68, -0.26] }),
       air: P({ hipY: 0.56, tPitch: -0.2, tYaw: 0.3, head: 0.7, L: [-0.54, 0.84, 0], R: [0.54, 0.8, 0] }),
       spin: P({ hipY: 0.48, tPitch: -0.36, tYaw: 0.2, head: 0.6, L: [-0.24, 0.56, -0.2], R: [0.24, 0.56, -0.2] }),
       pop: P({ hipY: 0.85, tPitch: -0.06, tYaw: 0.34, head: 0.6, L: [-0.38, 0.96, 0.04], R: [0.38, 0.94, 0.04] }),
@@ -194,7 +197,7 @@
       this.q0 = { chest: new T.Quaternion(), head: new T.Quaternion(), footL: new T.Quaternion(), footR: new T.Quaternion(), root: new T.Quaternion() };
       this.warm = false;
       this.pacc = 0; this.rag = null; this.pw = null; this.take = [];
-      this.acc = new T.Vector3(); this.pPrev = null; this.vPrev = null;
+      this.acc = new T.Vector3(); this.pPrev = null; this.vPrev = null; this.susp = 0; this.suspV = 0;
       this.mats = [];
       this.build();
     }
@@ -304,6 +307,18 @@
       const run = sim.run, gear = this.gear, st = sim.state, board = gear === 'board';
       run.toWorld(sim.s, sim.x, sim.y, this.root.position);
       this.root.position.y -= (sim.sink || 0) * 0.78;      /* knee deep in the soft stuff */
+      /* What the ground is doing to the rider, measured once here rather than
+         guessed from the sim: the legs need it to work as suspension and the
+         body needs it to know how much gravity its joints are holding. */
+      if (this.pPrev && dt > 1e-4) {
+        _v8.set(0, (this.root.position.y - this.pPrev.y) / dt, 0);
+        _v8.x = (this.root.position.x - this.pPrev.x) / dt;
+        _v8.z = (this.root.position.z - this.pPrev.z) / dt;
+        if (this.vPrev) this.acc.lerp(_v9.copy(_v8).sub(this.vPrev).divideScalar(dt), 0.3);
+        (this.vPrev || (this.vPrev = new T.Vector3())).copy(_v8);
+      }
+      (this.pPrev || (this.pPrev = new T.Vector3())).copy(this.root.position);
+
       const psi = run.psiAt(sim.s), heading = psi + sim.th;
       /* surface normal the rider stands on */
       const tx = Math.sin(psi), tz = -Math.cos(psi), rx = Math.cos(psi), rz = Math.sin(psi);
@@ -321,7 +336,7 @@
       const ground = st === 'ground';
       const braking = ground && sim.braking && sim.v > 2.5;
       /* a light spring, so edge changes roll through the body instead of snapping */
-      const leanT = ground ? -sim.steer * (0.2 + 0.42 * spd) : 0;
+      const leanT = ground ? -sim.steer * (0.24 + 0.52 * spd) : 0;
       this.leanV += ((leanT - this.lean) * 150 - this.leanV * 23) * dt;
       this.lean += this.leanV * dt;
       this.hipLat = G.damp(this.hipLat, ground ? -sim.steer * 0.1 * (0.4 + spd) : 0, 7, dt);
@@ -430,7 +445,26 @@
       if (ground && sim.charging) hipY -= 0.06 * sim.charge;
       /* Low over the skis at speed, tall when cruising, and riding the
          flex/extend spring through every turn. */
-      if (ground) hipY += Math.sin(this.bob) * 0.012 * (0.3 + spd) + this.sink - spd * 0.075;
+      /* Legs as suspension. A roller throws the feet up long before it should
+         reach the head, and a rider whose hips track the snow exactly is the
+         clearest tell that nobody is really standing there. Letting the hips
+         lag what the ground does to the feet folds the legs instead, which is
+         both what happens and what it looks like. */
+      {
+        /* A sprung mass, not a number scaled off the bump. Written as the gap
+           between hips and feet, the gap is driven by what the ground does to
+           the feet and damped against ITS OWN rate - so a steady descent moves
+           hips and feet together and only a real jolt opens the gap. Feeding
+           acceleration straight to position instead makes the head jolt harder
+           than the feet, since the faster the shake the bigger the correction,
+           which is a suspension wired backwards. */
+        const h2 = Math.min(dt, 0.028), K = 150, C = 2 * 0.92 * Math.sqrt(K);
+        this.suspV += (-K * this.susp - C * this.suspV - (ground ? this.acc.y : 0)) * h2;
+        this.susp += this.suspV * h2;
+        if (!ground) { this.susp = G.damp(this.susp, 0, 8, dt); }
+        this.susp = G.clamp(this.susp, -0.17, 0.09);
+      }
+      if (ground) hipY += Math.sin(this.bob) * 0.012 * (0.3 + spd) + this.sink - spd * 0.075 + this.susp;
       else if (st === 'air') hipY += this.prep * 0.05;
       hipY = Math.max(0.36, hipY);
 
@@ -461,7 +495,7 @@
         this.sink += this.sinkV * h2;
       }
       this.torso.rotation.set(pose.tPitch, pose.tYaw + (ground ? this.counter : 0) + this.twist + (ground ? this.lag : 0),
-        pose.tRoll - this.lean * 0.5, 'YXZ');
+        pose.tRoll - this.lean * (ground ? 0.82 : 0.5), 'YXZ');
       this.headG.rotation.set(-pose.tPitch * 0.6, pose.head + (ground ? this.headLook : 0) + this.spot, -this.lean * 0.25, 'YXZ');
       this.pelvis.updateMatrix(); this.torso.updateMatrix();
 
@@ -489,7 +523,11 @@
          only then does anything get drawn. Same points either way, so the
          meshes, cloth and cuffs below never learn which one they got. */
       const S = this.S;
-      const hint = _h1.set(0, 0.25, -1).applyAxisAngle(Yax, pelYaw);
+      /* Knees driven into the hill. The hint is which way the knee is allowed to
+         break, and pointing it at the inside of the turn is the difference
+         between a skier bent at the knees and one on edge. */
+      const kneeIn = ground ? sim.steer * (0.35 + 0.55 * spd) : 0;
+      const hint = _h1.set(kneeIn, 0.25, -1).applyAxisAngle(Yax, pelYaw);
       for (let i = 0; i < 2; i++) {
         const hip = _a.set(i ? 0.1 : -0.1, -0.02, 0).applyMatrix4(this.pelvis.matrix);
         const foot = i ? footR : footL;
@@ -624,16 +662,8 @@
 
       /* What the rider actually feels. A skier standing on snow feels a full
          g and their muscles hold their arms up against it; the same skier off
-         a lip feels nothing at all, and their arms float. Differentiating the
-         hips twice gives that for free, landings included, where the load
-         briefly goes well past one g. */
-      _v7.copy(S.hip).applyMatrix4(this.body.matrixWorld);   /* true world hips, for acceleration */
-      if (this.pPrev && dt > 1e-4) {
-        _v8.copy(_v7).sub(this.pPrev).divideScalar(dt);
-        if (this.vPrev) this.acc.lerp(_v9.copy(_v8).sub(this.vPrev).divideScalar(dt), 0.3);
-        (this.vPrev || (this.vPrev = new T.Vector3())).copy(_v8);
-      }
-      (this.pPrev || (this.pPrev = new T.Vector3())).copy(_v7);
+         a lip feels nothing at all, and their arms float. Measured up in
+         update(), where the legs use it too. */
       this.rag.gvec.set(-this.acc.x, -9.81 - this.acc.y, -this.acc.z);
       /* and the bodies themselves fall at that rate, not the world's */
       this.pw.gravity = this.rag.gvec;
