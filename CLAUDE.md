@@ -85,8 +85,33 @@ fast and washing out is a brake.
 | `EDGE_MAX` | 1.15 rad | edge angle at full input |
 | `EDGE_MU` | 2.05 | g of lateral grip on firm snow. **Tuned, not literal** — real is 1–2. These runs are narrower than the trails they're based on, and realistic grip meant turn radii wider than the trail. |
 | `DECAMBER` | 0.17 | loaded ski bends, tightening its own arc |
-| `SKID_BRAKE` | 0.42 | how hard a washing edge scrubs |
+| `FLAT_HOLD` | 0.08 | share of full grip a flat ski holds — why a hands-off rider slips back toward the fall line |
+| `EDGE_BITE` | 0.35 rad | edge angle by which the steel has fully bitten |
+| `VANE` | 0.5 /m | how hard a sliding ski swings back in line with its travel, per m/s |
 | `PIVOT` | 1.9 rad/s | flat-ski pivot, fades out above ~9 m/s |
+
+### Skis point one way, the rider goes another
+
+`sim.th` is where the skis point; `sim.tv` is where the rider is travelling. They
+are the same while the edge holds, and the angle between them **is** the skid.
+Each ground step:
+
+1. The skis yaw at `v/R` (their carved arc) plus a low-speed pivot, minus a
+   weathervane pull back toward `tv` that grows with speed.
+2. The snow's normal force pushes the velocity down the full gradient, across
+   the hill as well as down it.
+3. The edge removes velocity that is not along the ski, up to `aGrip·dt`. If it
+   manages, the velocity is *turned* and keeps its speed. If not, the rest
+   slides, and removing it at full grip is the skid's braking. There is no
+   separate skid penalty.
+
+Movement, wind, launches and landings use `tv`. Rendering and the camera use `th`.
+`skid` is the slip angle scaled so 1 ≈ 25°. A landing short of square keeps its
+leftover yaw as slip angle (`th += yawRes`), so a sloppy landing costs speed in
+proportion and the rider no longer snaps straight.
+
+`v` is **horizontal** speed. Drag uses the along-slope airspeed `v·secM` and
+only its horizontal share slows `v`; friction likewise.
 
 ### Normal load drives everything
 
@@ -94,11 +119,12 @@ fast and washing out is a brake.
 chatter all scale off it:
 
 ```
-nAcc = clamp(g·cos(slope) + v²·κ_terrain, 0, 4.4g)
+nAcc = clamp((g + v²·h'') / sqrt(1 + |∇h|²), 0, 4.4g)
 ```
 
-Terrain curvature is a second difference of height sampled 0.6 m along the
-direction of travel. This gives crest unweighting and gully compression for free —
+`h''` is the second difference of height sampled 0.6 m along the direction of
+travel, and `v` is horizontal speed — that form is exact for a body held to a
+surface. This gives crest unweighting and gully compression for free —
 skis go light (nAcc → 0) about 4% of the time on Heather Canyon and reach the 4.4 g
 cap in the hollows. The cap exists because past ~4 g real snow and legs give way,
 and because a 0.6 m sample can report a sharper hollow than exists.
@@ -181,6 +207,9 @@ node shot.js ./bench.js     # every run, autopilot: times, speeds, skid, g-load
 node shot.js ./goals.js     # par times, star goals, frame cost
 ```
 
+If cdnjs is blocked (cloud sandboxes), `npm i three@0.128.0` somewhere and set
+`THREE=/path/to/three.min.js`; `shot.js` serves it in place of the CDN copy.
+
 `PLAYWRIGHT` and `CHROME` env vars override the module and browser paths if your
 environment already has them elsewhere.
 
@@ -207,7 +236,7 @@ ended up from what the pose asked for, in metres, measured before blending) and
 ### Always check before claiming a change is safe
 
 1. `bench.js` — all 37 runs still finish, and look at the median time delta.
-2. `rie.js` — par times and star goals still sane.
+2. `goals.js` — par times and star goals still sane.
 3. `rig.js`-style live load — no page errors, `G.ragErr` null, body non-null.
 
 ---
@@ -244,6 +273,10 @@ These cost hours each. Every one looked like a different bug than it was.
 - **Rotation never settled.** Recomputing the release target every frame meant a few
   degrees of overshoot counted as "still turning", so it picked the next half-turn
   forever. Latch the target once, at release.
+- **Matched landings created speed.** `v` is horizontal, but landing set it to the
+  *along-slope* speed, so a landing that matched the flight path gained 1/cos —
+  16% on a 30° landing, every jump. Horizontal speed after landing is
+  `(v + vy·m)/(1+m²)`.
 - **Rapier joint motors don't exist** in the compat build. `configureMotorModel` is
   absent — hence the hand-written PD controller.
 - **Dynamic `import()` in a classic script** resolves relative to the *script*, not

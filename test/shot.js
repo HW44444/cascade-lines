@@ -33,6 +33,12 @@ const up = () => new Promise((r) => http.get('http://localhost:8765/', () => r(t
            '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl'],
   });
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  /* Sandboxes that cannot reach cdnjs can point THREE at a local copy of r128
+     (npm i three@0.128.0, then THREE=node_modules/three/build/three.min.js). */
+  if (process.env.THREE) {
+    const body = require('fs').readFileSync(process.env.THREE);
+    await page.route(/three\.min\.js$/, (r) => r.fulfill({ body, contentType: 'application/javascript' }));
+  }
   const logs = [];
   page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') logs.push(m.type() + ': ' + m.text()); });
   page.on('response', (r) => { if (r.status() >= 400) logs.push('HTTP ' + r.status() + ' ' + r.url()); });
