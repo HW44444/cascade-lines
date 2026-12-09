@@ -69,21 +69,21 @@
          them. The old targets sat 0.6 m below the shoulders, which on a 0.59 m
          arm is an arm hanging dead straight - a rag doll, not a skier. That shin-matches-back line is what coaches look
          for first; an upright chest over bent legs is a skier in the back seat. */
-      ride: P({ hipY: 0.85, hipZ: 0.04, tPitch: -0.36, L: [-0.37, 0.95, -0.56], R: [0.37, 0.95, -0.56] }),
+      ride: P({ hipY: 0.85, hipZ: 0.04, tPitch: -0.36, L: [-0.29, 0.93, -0.56], R: [0.29, 0.93, -0.56] }),
       /* A downhill tuck: back flat, hands together in front of the chin,
          elbows in, poles tucked under the arms pointing straight back. */
       tuck: P({ hipY: 0.5, tPitch: -1.02, L: [-0.1, 0.92, -0.68], R: [0.1, 0.92, -0.68] }),
       charge: P({ hipY: 0.45, tPitch: -0.72, L: [-0.3, 0.4, -0.2], R: [0.3, 0.4, -0.2] }),
       /* stopping: the chest stays facing down the hill while the skis go
          across (the counter-rotation does that), hands forward for balance */
-      brake: P({ hipY: 0.72, tPitch: -0.3, L: [-0.44, 0.9, -0.5], R: [0.44, 0.9, -0.5] }),
+      brake: P({ hipY: 0.72, tPitch: -0.3, L: [-0.3, 0.84, -0.4], R: [0.3, 0.84, -0.4] }),
       /* a straight air: arms relaxed out in front, not thrown up */
       air: P({ hipY: 0.6, tPitch: -0.3, L: [-0.48, 0.96, -0.44], R: [0.48, 0.96, -0.44] }),
       spin: P({ hipY: 0.5, tPitch: -0.5, L: [-0.2, 0.58, -0.26], R: [0.2, 0.58, -0.26] }),
       pop: P({ hipY: 0.87, tPitch: -0.08, L: [-0.34, 0.99, -0.06], R: [0.34, 0.99, -0.06] }),
       /* reaching forward into the landing keeps the weight over the feet;
          hands thrown back is how a landing ends on the tails */
-      land: P({ hipY: 0.84, tPitch: -0.3, L: [-0.44, 0.94, -0.52], R: [0.44, 0.94, -0.52] }),
+      land: P({ hipY: 0.84, tPitch: -0.3, L: [-0.36, 0.94, -0.52], R: [0.36, 0.94, -0.52] }),
       grind: P({ hipY: 0.6, tPitch: -0.3, L: [-0.55, 0.72, 0], R: [0.55, 0.72, 0] }),
       cheer: P({ hipY: 0.8, tPitch: -0.05, L: [-0.3, 1.3, -0.05], R: [0.3, 1.3, -0.05] }),
       crash: P({ hipY: 0.42, tPitch: -0.9, L: [-0.55, 0.3, 0.2], R: [0.5, 0.75, -0.2] }),
@@ -398,8 +398,14 @@
         else {
           const tvv = sim.tv != null ? sim.tv : sim.th;
           const fl = Math.hypot(sim.gns || 0, sim.gnx || 0) > 0.04 ? Math.atan2(-(sim.gnx || 0), -(sim.gns || 0)) : tvv;
-          const face = braking ? tvv : G.wrapPi(fl) * 0.55 + tvv * 0.45, lim = braking ? 1.15 : 0.75;
-          counterT = -G.clamp(G.wrapPi(face - sim.th) * 0.85, -lim, lim);
+          /* Mostly toward where the rider is going, with only a little pull
+             toward the fall line. Turned all the way down the hill - as a
+             slalom racer is - it reads from behind as a skier with their arms
+             pointing off the side of the run, and in ordinary skiing the
+             separation is a fraction of that. */
+          /* in a hockey stop the chest ends square down the hill */
+          const face = braking ? G.wrapPi(fl) * 0.6 + tvv * 0.4 : G.wrapPi(fl) * 0.3 + tvv * 0.7, lim = braking ? 1.25 : 0.35;
+          counterT = -G.clamp(G.wrapPi(face - sim.th) * (braking ? 0.95 : 0.6), -lim, lim);
         }
       }
       this.counter = G.damp(this.counter, counterT, 6, dt);
@@ -644,10 +650,18 @@
          most of what read as flailing. Carry them round and level with the
          chest. Grabs hold the skis, so those stay where they are. */
       if (!tgt.body) {
-        _cS.set(0, 0, 0).applyMatrix4(this.torso.matrix).applyMatrix4(this.pelvis.matrix);
-        _eh.set(0, (ground ? this.counter : 0) + this.twist + (ground ? this.lag : 0), -this.lean * comp, 'YXZ');
-        _qh2.setFromEuler(_eh);
-        hl.sub(_cS).applyQuaternion(_qh2).add(_cS); hr.sub(_cS).applyQuaternion(_qh2).add(_cS);
+        /* Exactly: from the chest as the pose authored it into the chest as
+           it actually is. An approximate roll about a level axis was not
+           good enough - the trunk leans forward, so its roll turns about a
+           tilted axis, and through a forty degree lean the mismatch pushed the
+           inside hand thirty centimetres out to the side. */
+        _eh.set(0, pelYaw, 0, 'YXZ'); _qh2.setFromEuler(_eh);
+        _mA.compose(this.pelvis.position, _qh2, _one);
+        _eh.set(pose.tPitch, pose.tYaw, pose.tRoll, 'YXZ'); _qh2.setFromEuler(_eh);
+        _mB.compose(this.torso.position, _qh2, _one);
+        _mA.multiply(_mB).invert();
+        _mB.copy(this.pelvis.matrix).multiply(this.torso.matrix).multiply(_mA);
+        hl.applyMatrix4(_mB); hr.applyMatrix4(_mB);
       }
       /* Followed on a critically damped spring rather than an exponential
          chase: a jump in the target then starts the hand moving smoothly
@@ -904,7 +918,7 @@
       x.x += v.x * s; x.y += v.y * s; x.z += v.z * s;
     }
   }
-  const _cS = new T.Vector3(), _eh = new T.Euler(0, 0, 0, 'YXZ'), _qh2 = new T.Quaternion();
+  const _eh = new T.Euler(0, 0, 0, 'YXZ'), _qh2 = new T.Quaternion(), _mA = new T.Matrix4(), _mB = new T.Matrix4(), _one = new T.Vector3(1, 1, 1);
   const _f1 = new T.Vector3(), _f2 = new T.Vector3(), _a = new T.Vector3(), _c = new T.Vector3(), _k = new T.Vector3(), _h1 = new T.Vector3(), _t1 = new T.Vector3(), _t2 = new T.Vector3();
   G.Rider = Rider;
 })();

@@ -220,14 +220,20 @@ load so the springs stay soft.
 
 Poses follow how experts are coached and how they look on film: hands ~0.3 m below
 and ~0.4 m ahead of the shoulders with elbows bent (the old targets hung the arms
-dead straight), shin and trunk at the same angle, chest facing the fall line eased
-toward the travel (`counterT`, from slope geometry, not the stick) with the hips
-taking 35% (`hipShare`), angulation share `comp` falling with speed, long
+dead straight), shin and trunk at the same angle, chest turned a little toward the
+fall line from the travel (`counterT`: 30% fall line, 70% travel, at most ±20°; in
+a hockey stop up to ±72°, toward the fall line) with the hips taking 35%
+(`hipShare`). Full slalom-racer counter-rotation was tried and read from the chase
+camera as arms pointing off the side of the run, angulation share `comp` falling with speed, long
 outside leg / folded inside leg and a small inside-ski lead (foot offsets in the
 ski branch), total ski edge capped near 60°, inside hand up and forward, eyes
 level, and the pole plant as a 0.5 s wrist flick (`PLANT_T`, `poleSwing`). Hand
-targets are rotated with the chest's counter and roll before the IK, and
-followed on a critically damped spring (`springTo`).
+targets are carried from the chest as authored into the chest as it is (an
+exact matrix, `_mA`/`_mB`) before the IK, and followed on a critically damped
+spring (`springTo`). An approximate roll about a level axis is NOT good enough:
+the trunk leans forward, so through a 40° lean it pushed the inside hand 30 cm
+out sideways — the "arm sticking out" bug. Check the chase-camera view, not just
+close-ups: at 80 px tall the silhouette is what reads.
 
 To judge arms, measure the hands **in the chest frame** — body-space distance to
 the shoulders counts chest rotation as hand motion. The probe that found all of
