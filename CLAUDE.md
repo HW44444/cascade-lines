@@ -1,0 +1,271 @@
+# Cascade Lines — working notes
+
+A 3D skiing/snowboarding game in the browser, built on the real trail networks of
+Oregon's Cascade ski areas. Vanilla JS, three.js r128, no bundler, no build step.
+
+Owner: Henry. Prefers direct answers and tables over prose.
+
+---
+
+## Running it
+
+There is no build. Serve the repo root over HTTP and open it:
+
+```sh
+cd test && node serve.js        # serves the repo at http://localhost:8765
+```
+
+Then open `http://localhost:8765`.
+
+`file://` will not work — the game fetches its own scripts and Rapier as modules.
+
+## Deploying
+
+| Target | How |
+|---|---|
+| Cloudflare Pages | `git push origin main`. Pages builds from the repo root; there is no build command. |
+| Claude artifact | Publish the changed files to the existing artifact. Do not create a new one. |
+| Party server | `cd worker && npx wrangler deploy`. **Not deployed yet** — needs Henry's Cloudflare login and the $5/mo Workers plan (Durable Objects). Multiplayer is written and tested but dark until this runs. |
+
+---
+
+## Architecture
+
+Classic scripts, no modules, everything hangs off one global `G` (`window.G`, ~77
+exports). Each file is an IIFE that adds to `G`. **Load order in `index.html`
+matters** — a file may only use what loaded before it:
+
+```
+util → geo-meadows → geo-timberline → geo-hoodoo → data → shop → wind
+     → ragdoll → net → power → world → sim → rider → fx → ui → game → main
+```
+
+| File | Lines | What it owns |
+|---|---|---|
+| `js/world.js` | 1175 | Scene, terrain meshes, sky/time/weather, trees, lifts, hazards |
+| `js/rider.js` | 789 | The rider: pose rig, IK, cloth, and the bridge to the physical body |
+| `js/sim.js` | 752 | **All physics.** Ground, air, landings, tricks, scoring, `G.parTime` |
+| `js/game.js` | 671 | Game loop, camera, run loading, mode logic |
+| `js/ui.js` | 599 | Menus, HUD, trail map, pause, end screen |
+| `js/ragdoll.js` | 467 | Articulated Rapier body: 13 segments, joints, PD muscles |
+| `js/data.js` | 459 | Resorts, runs, goals, unlocks |
+| `js/geo-*.js` | — | Surveyed trail geometry (Meadows, Timberline real centrelines) |
+| `vendor/rapier.js` | 2 MB | Rapier physics, vendored. WASM inlined as base64 — no CDN fetch. |
+
+### Coordinate systems
+
+- **Run space**: `s` along the run centreline, `x` across it, `y` vertical.
+  `run.toWorld(s, x, y)` converts; `run.hwAt(s)` is the half-width at `s`.
+- **Rider rig space**: the rider's limb IK and meshes live in `rider.body` local
+  space, which already has heading, tilt and trick-spin applied above it.
+- **Physics space**: a frame that *travels with the rider but does not rotate*.
+  See "The physical rider" below — this choice is load-bearing.
+
+---
+
+## The physics (`js/sim.js`)
+
+Reworked to follow real ski mechanics rather than tuned numbers. The structure is
+real; a couple of coefficients are picked for a game.
+
+### Turning — carved arc, not a yaw rate
+
+A ski on edge at angle φ cuts an arc of radius `R₀·cos(φ)`, and yaw rate is `v/R`.
+So at a fixed edge angle a faster skier sweeps the **same arc more quickly**. The
+old model did the opposite (turn rate decayed with speed).
+
+What limits a fast turn is grip, not steering: the edge holds `EDGE_MU · N`
+laterally, and `v²/R` grows with speed until it exceeds that. Past the limit the
+ski skids, and **scrub follows the skid, not the input** — which is why carving is
+fast and washing out is a brake.
+
+| Constant | Value | Note |
+|---|---|---|
+| `SIDECUT` | ski 17 m, board 11 m | sidecut radius |
+| `EDGE_MAX` | 1.15 rad | edge angle at full input |
+| `EDGE_MU` | 2.05 | g of lateral grip on firm snow. **Tuned, not literal** — real is 1–2. These runs are narrower than the trails they're based on, and realistic grip meant turn radii wider than the trail. |
+| `DECAMBER` | 0.17 | loaded ski bends, tightening its own arc |
+| `SKID_BRAKE` | 0.42 | how hard a washing edge scrubs |
+| `PIVOT` | 1.9 rad/s | flat-ski pivot, fades out above ~9 m/s |
+
+### Normal load drives everything
+
+`this.nAcc` is the acceleration pressing into the snow, and friction, grip and
+chatter all scale off it:
+
+```
+nAcc = clamp(g·cos(slope) + v²·κ_terrain, 0, 4.4g)
+```
+
+Terrain curvature is a second difference of height sampled 0.6 m along the
+direction of travel. This gives crest unweighting and gully compression for free —
+skis go light (nAcc → 0) about 4% of the time on Heather Canyon and reach the 4.4 g
+cap in the hollows. The cap exists because past ~4 g real snow and legs give way,
+and because a 0.6 m sample can report a sharper hollow than exists.
+
+### Snow and air
+
+- **Friction vs speed**: grabby from rest, lowest once the ski warms a meltwater
+  film under itself, rising again as that film thickens.
+- **Snow temperature** from time of day and weather. Cold snow is slow (no film);
+  snow near freezing is slow (slush). Dusk is the fastest surface, night the
+  slowest. `snowFor()` returns `{mu0, grip, fresh}`.
+- **Air density** from the real elevations in `data.js` (`elev: [top, bottom]`, in
+  feet). ~12% thinner at the top of Bachelor than the bottom of Summit.
+- **Drag area** blends continuously from the rider's shape (`CDA_TUCK` 0.42 →
+  `CDA_UP` 0.68 → `CDA_BRAKE` 1.1), plus wind along the direction of travel.
+  Terminal velocity falls out of `ρ·Cd·A`; there is no artificial speed cap.
+
+### Air and landings
+
+- **Angular momentum is conserved.** `this.inertia` shrinks on a grab or tuck and
+  `spinV`/`flipV` scale by `Iprev/I`. Same jump, same input: 2.19 rotations open,
+  3.05 grabbed.
+- **Landing load is `vn²/(2·stroke)`** — the speed killed *into* the snow over the
+  distance available to kill it in. Quadratic, so half again the speed is more than
+  twice the landing. Deep snow forgives by lengthening the stroke.
+- **Speed across the snow survives; speed into it does not.** A landing matching
+  the flight path gives speed back; casing onto the flat takes it away.
+
+### Par times calibrate themselves — do not hand-tune them
+
+`G.parTime(run)` **simulates** the run with the autopilot (`G.autoInput(sim, 'par')`).
+Star goals derive from it. So changing physics automatically recalibrates every
+goal, and there are no magic numbers to chase.
+
+Two things keep par honest, and both must stay:
+
+- Ghosts ride **rental gear** (`this.eff` is zeroed when `opts.ghost`).
+- Ghosts ride **reference conditions** — midday/clear, still air (`snowFor()` and
+  `windAlong()` both check `this.ghost`).
+
+Choosing dusk should change how a run *feels*, not move the goalposts.
+
+---
+
+## The physical rider
+
+Two systems that must agree:
+
+1. **The pose rig** (`rider.js`) — authored poses, IK limbs, springs for lean,
+   counter-rotation, flex/extend, cloth. Produces a skeleton of joint points.
+2. **The physical body** (`ragdoll.js`) — 13 Rapier capsules on spherical joints,
+   driven *toward* that skeleton by hand-written PD muscles.
+
+The body outputs **the same joint points the IK already produced**, so meshes,
+cloth and cuffs never learn which one they got. `G.rag.blend` lerps between them
+(1 = physics, 0 = pure pose) — use it to A/B.
+
+`G.rag.dyn` lists which segments are physical. Feet and pelvis are always pinned:
+a boot is rigid and the run says where the rider is. Everything between is free.
+
+### Gains are derived, not tuned
+
+Each joint's stiffness and damping come from the inertia it actually swings, from
+one "how snappy" frequency per joint in `MOTOR`. A joint can only torque its own
+segment, so **both** gains are sized by that segment's own central inertia, with
+`LEVER` capping how much more it may claim. Gravity compensation carries the static
+load so the springs stay soft.
+
+---
+
+## Testing
+
+The harness is in `test/`. It drives real Chrome headless (SwiftShader) against the
+local server.
+
+```sh
+cd test
+npm i playwright && npx playwright install chromium   # once
+node shot.js ./bench.js     # every run, autopilot: times, speeds, skid, g-load
+node shot.js ./goals.js     # par times, star goals, frame cost
+```
+
+`PLAYWRIGHT` and `CHROME` env vars override the module and browser paths if your
+environment already has them elsewhere.
+
+Write a probe as a module exporting `async (page, logs) => {...}`. `shot.js` starts
+the server if needed, reports console errors and page errors.
+
+`bench.js` writes `bench.json` — save a copy before a physics change and diff
+against it afterwards. That is how the 25-change physics pass was kept honest.
+
+To watch the body specifically, read `G.game.rider.dev` (how far the physical body
+ended up from what the pose asked for, in metres, measured before blending) and
+`G.rag.blend` to A/B against the pose rig.
+
+### Things that will waste your time if you don't know them
+
+| Trap | What actually happens |
+|---|---|
+| The real RAF loop | SwiftShader runs it at a few fps. **Step the sim manually** (`sim.step` + `rider.update` in a loop); don't wait on the game loop. |
+| Stubbing the loop | `g.frame` is bound to `this.raf` at construction, so reassigning `g.frame` does nothing. Stub **`g.raf`** — it's read at schedule time. |
+| Screenshots | Render, then `waitForTimeout(~190)`, *then* `page.screenshot`. Without the wait the compositor serves a stale frame. |
+| Framing | Rider is ~1.5 m tall. Camera ~6 m back at fov 24–30 frames the whole body. At the real chase-camera distance the rider is ~60 px — fine stance detail does not register there. |
+| Caching | `serve.js` sends `no-store`. If you see stale behaviour, you're probably looking at a dead server from an earlier run. |
+
+### Always check before claiming a change is safe
+
+1. `bench.js` — all 37 runs still finish, and look at the median time delta.
+2. `rie.js` — par times and star goals still sane.
+3. `rig.js`-style live load — no page errors, `G.ragErr` null, body non-null.
+
+---
+
+## Failure modes already paid for
+
+These cost hours each. Every one looked like a different bug than it was.
+
+- **Torso drove itself through the hips.** The spine attaches at its *bottom*
+  (`anchorOnChild` is negative) while limbs attach at their tops. "Local +Y runs up
+  the bone" is true for arms and legs and backwards for chest and head.
+- **Forearms ringing at 3 Hz.** Spring sized for the whole limb, damper only able to
+  reach one segment. Size both the same way.
+- **Arms shoved upward in the air.** Gravity compensation against *world* gravity.
+  In free fall the whole rider falls together and no joint holds anything up, so
+  compensating lifts the arms by a full g. Compensate against **apparent** gravity
+  (`gvec = g − a_body`).
+- **Shoulders pulling apart 17 cm, worse the faster you ski.** The body ran in world
+  space, where the kinematic trunk teleports ~20 cm per step and no joint solver
+  holds a dynamic arm onto that. Fixed by running physics in a frame that travels
+  with the rider but does not rotate. **Do not move the body back to world space.**
+- **Rider span while the arms stayed put.** `aim` read twist off the limb's own
+  orientation — but an arm hanging down points down however far the body has spun,
+  so the spring saw no error. Twist is inherited from the parent.
+- **Suspension made the head jolt *harder* than the feet.** Setting hip-to-foot gap
+  straight from the bump's acceleration means the faster the shake the bigger the
+  correction. A suspension must be second-order or it's an amplifier.
+- **Random spins during a front flip.** Not gimbal lock (chased that first). Roll
+  was measured against world up, so it read 180° whenever inverted. Measure roll as
+  `asin(rightAxis.y)` in the already-tilted frame — slope-relative, no singularity.
+- **End screen never appeared.** Two causes stacked: a duplicate `case 'finish':`
+  (JS runs only the first), and `doneT` accumulating clamped frame deltas so it ran
+  slow below 20 fps. Wall clock now, with a hard fallback.
+- **Rotation never settled.** Recomputing the release target every frame meant a few
+  degrees of overshoot counted as "still turning", so it picked the next half-turn
+  forever. Latch the target once, at release.
+- **Rapier joint motors don't exist** in the compat build. `configureMotorModel` is
+  absent — hence the hand-written PD controller.
+- **Dynamic `import()` in a classic script** resolves relative to the *script*, not
+  the document. From `js/rider.js` the path is `'../vendor/rapier.js'`.
+
+---
+
+## Conventions
+
+- Comments explain **why**, in prose, not what. Several are load-bearing — they
+  record a failure mode. Don't strip them.
+- Commit messages are prose explaining the reasoning, not bullet lists of files.
+- No dependencies beyond three.js (CDN) and the vendored Rapier. Keep it that way.
+- Run times and star goals are the thing not to break. They self-calibrate, but
+  check them.
+
+## Open items
+
+- Party server undeployed (`worker/`) — needs Henry's Cloudflare login.
+- Multiplayer countdown doesn't hold the start gate.
+- No profanity filter on typed party names.
+- Gear-effect strength (`G.gearEff`) never properly balanced against the new
+  physics — `eff.grip` now multiplies edge grip directly, so it's stronger than it
+  was.
+- Night lighting only makes sense on mountains that really light runs.
