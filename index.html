@@ -332,6 +332,16 @@ table.res .new{color:var(--signal);font-size:11px;letter-spacing:.1em;text-trans
 }
 @media (max-width:460px){ .tickets{grid-template-columns:1fr} }
 @media (prefers-reduced-motion:reduce){ .trick,#count.tick,.bigstars .star.on,#hudScore.bump{animation-duration:.01s} .ticket{transition:none} }
+/* rail balance: lean across (horizontal) and press (vertical), shown only on a rail */
+#balMeter { position: fixed; left: 50%; bottom: 23%; transform: translateX(-50%); width: 168px; height: 52px; pointer-events: none; z-index: 3; opacity: 0; transition: opacity .18s; }
+#balMeter.on { opacity: 1; }
+#balMeter .bt { position: absolute; left: 0; right: 0; top: 22px; height: 8px; border-radius: 4px;
+  background: linear-gradient(90deg, #ff5b4a 0 9%, rgba(255,255,255,.75) 22% 78%, #ff5b4a 91% 100%); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+#balMeter .pt { position: absolute; left: 80px; top: 0; width: 8px; height: 52px; border-radius: 4px;
+  background: linear-gradient(180deg, #ff5b4a 0 8%, rgba(255,255,255,.75) 20% 80%, #ff5b4a 92% 100%); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+#balMeter i { position: absolute; display: block; background: #14181c; border: 2px solid #fff; border-radius: 50%; width: 10px; height: 10px; }
+#balNeedle { top: 19px; left: 79px; }
+#pressNeedle { left: 77px; top: 21px; }
 /* speed vignette: opacity driven from the game loop */
 #speedVig { position: fixed; inset: 0; pointer-events: none; opacity: 0; z-index: 0;
   background: radial-gradient(ellipse at 50% 55%, rgba(0,0,0,0) 52%, rgba(14,24,44,0.42) 82%, rgba(10,18,34,0.7) 100%); }
@@ -340,6 +350,7 @@ table.res .new{color:var(--signal);font-size:11px;letter-spacing:.1em;text-trans
 <body>
 <canvas id="gl"></canvas>
 <div id="speedVig"></div>
+<div id="balMeter" aria-hidden="true"><div class="bt"></div><div class="pt"></div><i id="balNeedle"></i><i id="pressNeedle"></i></div>
 <div id="streaks"></div>
 
 <!-- in-run HUD -->

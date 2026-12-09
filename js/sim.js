@@ -27,8 +27,16 @@
   const BRAKE_HOLD = 0.5;                   // share of full grip a set hockey-stop edge holds
   const BRAKE_ANG = 1.45;                   // rad: how far across the travel the skis are thrown to stop
   const HEEL_GRIP = 0.88;                   // a board's heel edge, against its toe edge
-  const CDA_SIDE = 0.9;
-  const BODY_MU = 0.5;                      // a rider sliding on their side                     // m^2: the rider side-on, for a crosswind
+  const CDA_SIDE = 0.9;                     // m^2: the rider side-on, for a crosswind
+  const BODY_MU = 0.5;                      // a rider sliding on their side
+  const BUTTER_RATE = 4.2;                  // rad/s of pivot on a pressed ski end, slow and light
+  const GRAB_I = { 1: 0.32, 2: 0.3, 3: 0.22, 4: 0.34 };   // share of inertia each grab pulls in
+  const BAL_L = 1.0;                        // m: centre of mass above the rail, for the balance pendulum
+  const BAL_FALL = 0.62;                    // rad of lean across the rail past which you are off it
+  const PRESS_FALL = 0.72;                  // rad of press past which the nose or tail drops
+  const RAIL_SMASH = 9;                     // m/s into a rail that the legs cannot take
+  G.BAL_FALL = BAL_FALL; G.PRESS_FALL = PRESS_FALL;   // shared with the HUD balance meter
+  const KINK_LEN = 3;                       // m over which a kink bends (a park kink is rounded)
   const PIVOT = 1.9;                        // rad/s of flat-ski pivot, only when slow
   const SPIN = 6.5;   // rad/s while a spin key is held (about 372 deg/s)
   const FLIP = 9.5;   // rad/s while a flip key is held
@@ -131,6 +139,10 @@
       this.eff = this.ghost || !G.gearEff ? { speed: 0, grip: 0 } : G.gearEff();   /* par times are ridden on rentals */
       this.sidecut = SIDECUT[gear] || SIDECUT.ski;
       this.snow = snowFor((run && run.def) || {}, this.ghost);
+      /* Park crews pack and salt the jumps and jib lines hard, so the snow
+         there is firmer and a touch faster than the open mountain. */
+      this.parkMu = run && run.def && run.def.park ? 0.94 : 1;
+      if (run && run.def && run.def.park) this.snow.grip *= 1.06;
       /* real elevations, in feet in the data because that is how lift maps
          print them; density is worked out once for each end of the run */
       const ev = (run && run.def && run.def.elev) || [6000, 5000];
@@ -195,9 +207,19 @@
       let ix = inp.x, iy = inp.y, jump = inp.jump;
       if (this.finished) { ix = G.clamp(-this.x * 0.04 - this.th * 2.2, -1, 1); iy = this.s > run.finishS + 10 ? 1 : 0; jump = false; }
       const k = run.kapAt(this.s), jac = Math.max(0.35, 1 - k * this.x);
-      const braking = iy > 0.3, tuck = iy < -0.3;
+      /* ---- presses and butters --------------------------------------------
+         Hold a grab key on the snow and up/down stops meaning tuck and brake
+         and starts meaning nose and tail: weight onto one end of the ski.
+         With only half the ski on the snow there is half the edge to hold
+         with, and the end that is down ploughs. The other half is free to
+         swing, so left/right now pivots the skis round on the pressed end. */
+      const pressing = !!inp.grab && !this.finished;
+      const pWant = pressing && Math.abs(iy) > 0.3 ? (iy < 0 ? -1 : 1) * Math.min(1, Math.abs(iy)) : 0;
+      this.bPress = G.damp(this.bPress || 0, pWant, 8, dt);
+      const bAmt = Math.abs(this.bPress), buttering = bAmt > 0.4;
+      const braking = iy > 0.3 && !pressing, tuck = iy < -0.3 && !pressing;
       this.braking = braking; this.tuck = tuck;
-      this.steer = G.damp(this.steer, ix, 6.2, dt);   /* eases onto an edge instead of jumping onto it */
+      this.steer = G.damp(this.steer, buttering ? 0 : ix, 6.2, dt);   /* eases onto an edge instead of jumping onto it */
       const e = 0.6, s = this.s, x = this.x;
       const gs = (run.height(s + e, x) - run.height(s - e, x)) / (2 * e) / jac;
       const gx = (run.height(s, x + e) - run.height(s, x - e)) / (2 * e);
@@ -242,6 +264,25 @@
       this.fore = G.damp(this.fore, foreWant, 4, dt);
       const back = Math.max(0, -this.fore);
 
+      /* Spinning on the snow: the pressed end is a pivot and the snow's
+         friction is the brake on it, so a butter comes round easily when slow
+         and when the skis are light - over a knuckle, off a roller - and
+         grinds to a halt when they are loaded. */
+      if (buttering && Math.abs(ix) > 0.25 && this.v > 1) {
+        if (!this.bSpinning) { this.bSpinning = true; this.bSpin = 0; }
+        const rate = ix * BUTTER_RATE * Math.max(0.25, 1 - this.v / 32) * G.clamp(g / Math.max(this.nAcc, 3), 0.5, 2);
+        this.bodyYaw += rate * dt; this.bSpin += rate * dt;
+      } else {
+        const tgt = Math.round(this.bodyYaw / PI) * PI;
+        this.bodyYaw += G.clamp((tgt - this.bodyYaw) * 7, -5, 5) * dt;
+        if (this.bSpinning && !buttering) {
+          this.bSpinning = false;
+          const n180 = Math.floor(Math.abs(this.bSpin) / PI + 0.25);
+          if (n180 > 0) this.addTrick((this.bPress < 0 ? 'Nose' : 'Tail') + ' Butter ' + n180 * 180, 130 * n180 + 90, false);
+        }
+        this.sw = Math.abs(Math.round(this.bodyYaw / PI)) % 2 === 1;
+      }
+
       /* ---- the arc ------------------------------------------------------- */
       const edge = EDGE_MAX * Math.abs(this.steer);
       const dir = this.steer >= 0 ? 1 : -1;
@@ -265,7 +306,10 @@
          steering, which it was not shaped to do. Ice takes the edges away. */
       const grip = EDGE_MU * (1 + this.eff.grip) * this.snow.grip * hold
                  * (1 - pwGrip(run.powAt(s))) * (1 - 0.32 * back) * (this.sw ? 0.84 : 1)
-                 * (this.slip > 0 ? 0.25 : 1) * heel;
+                 * (this.slip > 0 ? 0.25 : 1) * heel
+                 * (1 - 0.55 * bAmt)                       /* half a ski on the snow */
+                 * (1 - 0.22 * Math.max(0, this.swLand || 0) / 0.7);   /* just came down backwards */
+      if (this.swLand > 0) this.swLand -= dt;
       /* A hard edge near its limit does not let go cleanly: it bites, slips a
          little, bites again. That is chatter, and it is why ice feels like it
          is trying to shake the ski out from under you. */
@@ -306,7 +350,7 @@
         omega *= tuck ? 0.72 : 1;
         omega -= (VANE * this.v + 0.8) * beta;
       }
-      this.th += omega * dt;
+      this.th += omega * dt; this.omegaG = omega;
 
       /* ---- what the snow does to the velocity -----------------------------
          The snow pushes along its own normal. Over flat ground none of that is
@@ -355,9 +399,9 @@
       const eHere = this.eTop + (this.eBot - this.eTop) * G.clamp(s / Math.max(1, run.L), 0, 1);
       const mu0 = muAtT(this.snow.T + LAPSE * ((this.eTop + this.eBot) / 2 - eHere));
       /* new snow lying on a groomer is a few centimetres to push through */
-      const mu = (mu0 * (0.62 + 0.38 / (1 + this.v / 5)) + 0.0003 * this.v
+      const mu = (mu0 * this.parkMu * (0.62 + 0.38 / (1 + this.v / 5)) + 0.0003 * this.v
                 + this.sink * 0.065 + Math.min(off, 6) * 0.035
-                + this.snow.fresh * (1 - pw) * 0.014) * (1 - this.eff.speed * 0.85);
+                + this.snow.fresh * (1 - pw) * 0.014 + bAmt * 0.018) * (1 - this.eff.speed * 0.85);
       /* Frontal area follows the actual shape, not a tuck flag: easing out of
          a tuck feeds in drag gradually, and a turn opens the rider up a bit. */
       const tuckAmt = G.clamp(-iy, 0, 1), brakeAmt = G.clamp(iy, 0, 1);
@@ -410,12 +454,27 @@
         const uu = this.v * Math.cos(this.tv) - (J * gsN) / sN, ww = this.v * Math.sin(this.tv) - (J * gxN) / sN;
         this.v = Math.hypot(uu, ww); if (this.v > 1e-3) { const d = Math.atan2(ww, uu) - this.tv; this.tv += d; this.th += d; }
         this.vy = vy0 + J / sN; launched = true; this.emit('pop', { charge: this.charge });
+        /* popped off a press: the flexed ski gives back what was loaded into
+           it, and pitches you - off the nose, over the front */
+        if (bAmt > 0.3) { this.vy += J * 0.35 * bAmt / sN; this.popPitch = (this.bPress < 0 ? -1.4 : 0.9) * bAmt; }
       } else if (this.v > 5 && (this.v * this.v * (mB - mA)) / 1.6 > g * (sc.mog && this.v < 22 && run.featH(this.s, this.x) < 0.05 ? 9 : 1.6)) {
         this.vy = this.v * mB;
         if (this.charging) { this.vy += (4.7 + 4.9 * this.charge) * 0.75; this.emit('pop', { charge: this.charge }); }
         launched = true;
       }
-      if (launched) { this.charging = false; this.charge = 0; this.toAir(); }
+      if (launched) {
+        /* The take-off curve pitches you: a transition that is still curling
+           up as you leave it sends you away rotating nose-up, v times how fast
+           the slope was changing. A kicky jump is one that does this a lot. */
+        const hb1 = run.height(this.s - 1.5 * cs, this.x - 1.5 * ss), hb2 = run.height(this.s - 3 * cs, this.x - 3 * ss);
+        const mBack = (hb1 - hb2) / 1.5, lipKick = run.featH(this.s, this.x) > 0.05 || run.featH(this.s - 2 * cs, this.x) > 0.05
+          ? G.clamp((mB - mBack) * this.v * 0.3, -1.6, 1.6) : 0;
+        const yawCarry = this.omegaG || 0;
+        this.charging = false; this.charge = 0; this.toAir();
+        this.flipV = lipKick + (this.popPitch || 0); this.popPitch = 0;
+        /* and whatever the skis were turning at comes off the lip with them */
+        this.thSpin = yawCarry * 0.5;
+      }
       if (this.chain.n > 0) { this.chain.timer -= dt; if (this.chain.timer <= 0) this.bank(); }
       if (this.state !== 'air' || launched) this.railCheck();
     }
@@ -479,7 +538,10 @@
       this.vy -= g * dt; this.y += this.vy * dt;
       /* Same air, same rider. A tucked grab is slipperier than a spread eagle,
          so holding one actually buys a little distance. */
-      const cdaAir = CDA_AIR * (this.grab > 0.3 ? 0.82 : 1) * (1 + 0.1 * Math.min(1, Math.abs(this.spinV) / 6));
+      /* ...and upside down or sideways-on the body shows the air more of itself */
+      const cdaAir = CDA_AIR * (this.grab > 0.3 ? 0.82 : 1) * (1 + 0.1 * Math.min(1, Math.abs(this.spinV) / 6)) * (1 + 0.25 * Math.abs(Math.sin(this.flip)));
+      /* the turn carried off the lip, which the rider damps out with the upper body */
+      if (this.thSpin) { this.th += this.thSpin * dt; this.thSpin *= Math.exp(-5 * dt); if (Math.abs(this.thSpin) < 0.01) this.thSpin = 0; }
       /* Drag acts along the whole velocity, falling as well as forward. It
          used to touch only the horizontal part, so a long drop fell as if in
          a vacuum. */
@@ -518,7 +580,9 @@
          grabbed spin comes round quicker than the same spin held open -
          and why letting go of a grab late is how you stop one. */
       const tuckA = (this.tuckA = G.clamp(-iy, 0, 1));
-      const Iwant = this.swing * (1 - 0.3 * (this.grab ? 1 : 0) - 0.1 * tuckA);
+      /* how much a grab pulls in depends on the grab: a Japan or a mute folds
+         the rider up, a tail grab leaves the legs long behind */
+      const Iwant = this.swing * (1 - (this.grab ? GRAB_I[this.grab] || 0.3 : 0) - 0.1 * tuckA);
       this.inertia = G.damp(this.inertia, Iwant, 9, dt);
       if (this.Iprev > 0.05) {
         const k = this.Iprev / this.inertia;
@@ -671,6 +735,7 @@
       }
       const sketchy = !trivial && (load > 0.12 || this.gmeter > 0.4);
       this.sw = Math.abs(Math.round(this.bodyYaw / PI)) % 2 === 1;
+      if (this.sw && !this.takeSw && !trivial) this.swLand = 0.7;
       this.bodyYaw = this.sw ? PI : 0;
       /* Whatever the rotation was short of square does not vanish: it is now
          the angle between the skis and the travel, and the ground physics
@@ -700,7 +765,7 @@
         this.v = Math.max(2, Math.min(vAlong, this.v * 1.18))
                * (sketchy ? 0.8 : 1 - Math.min(0.1, this.impactG * 0.006));
       }
-      this.flip = 0; this.spin = 0; this.spinV = 0; this.flipV = 0; this.grab = 0; this.autoG = 0;
+      this.flip = 0; this.spin = 0; this.spinV = 0; this.flipV = 0; this.grab = 0; this.autoG = 0; this.thSpin = 0;
       this.state = 'ground'; this.vy = this.v * m; this.charging = false; this.charge = 0;
     }
 
@@ -717,34 +782,113 @@
         if (Math.abs(this.x - r.x) > r.tol) continue;
         const top = run.railTop(r, this.s), dy = this.y - top;
         if (dy > 1.0 || dy < -0.5) continue;
-        if (this.vy - this.v * run.railSlope(r, this.s) > 1.6) continue;
+        const rm = run.railSlope(r, this.s), vrel = this.vy - this.v * rm;
+        if (vrel > 1.6) continue;
         if (this.state === 'air' && Math.abs(G.wrapPi(this.flip)) > 0.9) { this.crash('Landed on the rail upside down'); return true; }
+        /* ---- lock-on --------------------------------------------------------
+           Rails run straight down the fall line of the run, so the angle the
+           rider arrives at is just tv. Come in square to it and the skis
+           catch the rail instead of sliding onto it. Drop onto it too hard and
+           there is nothing to give: a rail is not a landing. */
+        const alpha = G.wrapPi(this.tv);
+        if (Math.abs(alpha) > 0.85 && this.v > 6) { this.crash('Hooked the rail'); return true; }
+        if (vrel < -RAIL_SMASH) { this.crash('Too hard onto the rail'); return true; }
         const onDeg = this.state === 'air' ? Math.round(Math.abs(this.spin) / (PI / 2)) * 90 : 0;
-        this.grind = { r, t: 0, pts: 0, onDeg, slideT: 0, pressT: 0, alignedT: 0, press: 0, lastPress: 1 };
+        /* What does not run along the rail is lost into it or into the body. */
+        const vAlong = this.v * Math.cos(alpha), vSide = this.v * Math.sin(alpha);
+        const knock = Math.min(0.22, Math.abs(vrel) * 0.025);
+        const off = this.x - r.x;
+        /* The balance starts out disturbed by everything that was not lined
+           up: off the centre of the rail, coming in at an angle, a spin that
+           was not quite at a quarter turn, the jolt of the landing - and a
+           270 on is a lot harder to stick than a 90. */
+        const yawRes = Math.abs(this.spin) - onDeg * (PI / 180);
+        const bal0 = G.clamp((off / r.tol) * 0.28, -0.4, 0.4);
+        const balV0 = vSide * 0.25 + Math.sign(off || 1) * (Math.abs(vrel) * 0.06 + Math.abs(yawRes) * 0.9)
+                    + (onDeg >= 270 ? 0.5 : onDeg >= 180 ? 0.25 : 0) * (this.rndSign());
+        this.grind = { r, t: 0, pts: 0, onDeg, slideT: 0, pressT: 0, alignedT: 0, press: 0, lastPress: 1,
+          bal: bal0, balV: balV0, off, pitch: 0, pitchV: 0, yawV: this.state === 'air' ? this.spinV * 0.35 : 0, mPrev: rm };
+        this.v = Math.max(3, vAlong * (1 - knock));
         this.rail = r; this.state = 'grind'; this.y = top; this.flip = 0; this.flipV = 0; this.spinV = 0; this.grab = 0; this.charging = false; this.charge = 0;
-        this.emit('grindStart'); return true;
+        this.emit('grindStart', { metal: r.type !== 'box' }); return true;
       }
       return false;
     }
+    rndSign() { this.rs = ((this.rs || 1) * 16807) % 2147483647; return this.rs & 1 ? 1 : -1; }
 
     stepGrind(dt, inp) {
       const run = this.run, gr = this.grind, r = gr.r; gr.t += dt;
       const m = run.railSlope(r, this.s);
+      const sideOn = Math.abs(this.bodyYaw - Math.round(this.bodyYaw / PI) * PI) > PI / 4;
       /* Sliding friction on the rail, paid out of the load the rail carries
          (g cos of its pitch). Plastic box tops are grabbier than a steel rail,
-         and turning sideways puts more base on it than a 50-50 does. */
-      const sideOn = Math.abs(this.bodyYaw - Math.round(this.bodyYaw / PI) * PI) > PI / 4;
+         and turning sideways puts more base on it than a 50-50 does. Air drag
+         still applies up here - it used to stop at the rail. */
       const muR = (r.type === 'box' ? 0.075 : 0.042) * (sideOn ? 1.35 : 1);
       let a = (-g * m) / (1 + m * m) - (muR * g) / Math.sqrt(1 + m * m); if (this.boosting && this.v < 36) a += 5;
-      this.v = Math.max(4, this.v + a * dt);
+      a -= (0.5 * this.rho() * CDA_UP / MASS) * this.v * this.v;
+      /* turning on the rail drags: the base scrubs round against it */
+      a -= Math.abs(gr.yawV) * 0.35;
+      this.v += a * dt;
+
+      /* ---- balance across the rail ----------------------------------------
+         An inverted pendulum: the rider's centre of mass about a metre above
+         a contact patch a few centimetres wide, falling over at g/L sin(phi)
+         unless the legs keep putting the feet back under it. A box is wide
+         enough to stand on and barely needs it; a round rail needs it all the
+         time; a downrail more than a flat one. Going sideways spreads the
+         contact along the base - which suits a board, whose stance is already
+         across - and a ski in line with the rail is the narrow way to stand.
+         The legs are a spring and a damper; turning the body round takes them
+         off the job, and the turning itself shoves the balance the other way. */
+      const wide = r.type === 'box' ? 0.45 : r.type === 'rainbow' ? 1.15 : 1;
+      const stance = sideOn ? (this.gear === 'board' ? 0.55 : 0.75) : (this.gear === 'board' ? 0.95 : 0.85);
+      const inst = (g / BAL_L) * wide * stance * (1 + Math.abs(m) * 0.8);
+      const turning = Math.abs(inp.x) > 0.25;
+      const kp = (inst * 1.7 + 5) * (turning ? 0.5 : 1), kd = 4.4 * (turning ? 0.6 : 1);
+      /* the rail is not smooth, and a crosswind leans on you */
+      const rough = (Math.sin(gr.t * 31 + this.s) * 0.6 + Math.sin(gr.t * 17.3) * 0.4) * this.v * 0.02 * (r.type === 'box' ? 0.4 : 1);
+      const balA = inst * Math.sin(gr.bal) - kp * gr.bal - kd * gr.balV + rough + this.windAcross() * 0.35
+                 - (turning ? inp.x * 1.4 : 0);
+      gr.balV += balA * dt; gr.bal += gr.balV * dt;
+      /* the body over the rail moves with the lean, and the start offset is
+         worked back toward the middle */
+      gr.off = G.damp(gr.off, 0, 3, dt);
+      this.x = r.x + gr.off + gr.bal * 0.35;
+
+      /* ---- fore and aft: presses ------------------------------------------
+         A press is the same pendulum turned through ninety degrees: weight on
+         the nose or tail of a ski only a little longer than the rider is
+         tall. The stick sets how far to lean; gravity wants the lean to run
+         away, more the further you go, and the legs hold it - until you push
+         past where they can. A rainbow tips the rail under you at the top,
+         which is a shove you have to ride through. */
+      const pTgt = !sideOn && Math.abs(inp.y) > 0.3 ? inp.y * 0.36 : 0;
+      const dm = (m - gr.mPrev) / Math.max(dt, 1e-4); gr.mPrev = m;
+      const pA = 9.8 * 0.9 * Math.sin(gr.pitch) + 22 * (pTgt - gr.pitch) - 5.5 * gr.pitchV - dm * 0.6;
+      gr.pitchV += pA * dt; gr.pitch += gr.pitchV * dt;
+      gr.press = Math.abs(gr.pitch) > 0.12 ? (gr.pitch < 0 ? -1 : 1) : 0;
+
       const k = run.kapAt(this.s), jac = Math.max(0.35, 1 - k * this.x);
-      this.s += (this.v * dt) / jac; this.x = G.damp(this.x, r.x, 22, dt); this.th = G.damp(this.th, 0, 14, dt); this.tv = this.th;
+      this.s += (this.v * dt) / jac; this.th = G.damp(this.th, 0, 14, dt); this.tv = this.th;
       this.y = run.railTop(r, this.s); this.vy = this.v * m;
-      const sr = 5.6;
-      if (Math.abs(inp.x) > 0.25) this.bodyYaw += inp.x * sr * dt;
-      else { const tgt = Math.round(this.bodyYaw / (PI / 2)) * (PI / 2); this.bodyYaw += G.clamp((tgt - this.bodyYaw) * 10, -sr, sr) * dt; }
+
+      /* ---- turning on the rail -------------------------------------------
+         The stick spins the body up against the rail's friction; let go and
+         friction brings it to rest on the nearest quarter turn. Whatever
+         rotation is left when you leave goes with you. */
+      const sr = 5.6, fr = r.type === 'box' ? 7 : 4.5;
+      if (turning) gr.yawV = G.clamp(gr.yawV + inp.x * 16 * dt, -sr, sr);
+      else {
+        const tgt = Math.round(this.bodyYaw / (PI / 2)) * (PI / 2);
+        gr.yawV = G.damp(gr.yawV, G.clamp((tgt - this.bodyYaw) * 9, -sr, sr), 12, dt);
+      }
+      if (turning) gr.yawV -= Math.sign(gr.yawV) * Math.min(Math.abs(gr.yawV), fr * 0.25 * dt);
+      this.bodyYaw += gr.yawV * dt;
+      /* winding up for the spin off, the way a run-in winds up for a kicker */
+      if (this.charging && turning) this.preSteer = G.clamp(this.preSteer + inp.x * dt, -0.42, 0.42);
+
       const side = Math.abs(this.bodyYaw - Math.round(this.bodyYaw / PI) * PI) > PI / 4;
-      gr.press = !side && Math.abs(inp.y) > 0.3 ? (inp.y < 0 ? -1 : 1) : 0;
       gr.side = side;
       /* jibbing pays: a grind held, turned and pressed is worth standing up for */
       const hold = 1 + Math.min(gr.t, 3.5) * 0.15;
@@ -752,9 +896,21 @@
       if (side) gr.slideT += dt; else if (gr.press) { gr.pressT += dt; gr.lastPress = gr.press; } else gr.alignedT += dt;
       if (inp.jump) { this.charging = true; this.charge = Math.min(1, this.charge + dt * 2.2); }
       const release = this.charging && !inp.jump;
+
+      /* ---- ways off ------------------------------------------------------- */
+      if (Math.abs(gr.bal) > BAL_FALL) return this.endGrind(false, 'side');
+      if (Math.abs(gr.pitch) > PRESS_FALL) return this.endGrind(false, 'press');
+      if (this.v < 1.6) return this.endGrind(false, 'stall');
+      /* A kink is a corner in the rail, and a corner a rider has to be pressed
+         round: v^2 times the change in slope over the bend. Fast enough and
+         the rail falls away faster than gravity can follow, and you are off. */
+      if (r.kink && Math.abs(this.s - r.kinkS) < 0.6 && (this.v * this.v * Math.abs(r.kinkDm)) / KINK_LEN > g * 1.05 && !gr.kinked) {
+        gr.kinked = true; this.vy = this.v * (m + r.kinkDm * 0.5) + 0.4;
+        return this.endGrind(false, 'kink');
+      }
       if (this.s >= r.s1 || release) this.endGrind(release);
     }
-    endGrind(pop) {
+    endGrind(pop, why) {
       const gr = this.grind, r = gr.r, run = this.run, m = run.railSlope(r, Math.min(this.s, r.s1));
       const board = this.gear === 'board';
       let type;
@@ -763,12 +919,32 @@
       else type = '50-50';
       let name = (gr.onDeg >= 180 ? gr.onDeg + ' On ' : '') + type, pts = gr.pts + 170 + (gr.onDeg >= 180 ? gr.onDeg * 2.6 : 0);
       if (r.type === 'rainbow') { name = 'Rainbow ' + name; pts *= 1.32; }
+      else if (r.kink) { name = 'Kinked ' + name; pts *= 1.25; }
       else if (r.type === 'rail') pts *= 1.12;
-      if (gr.t > 0.12) this.addTrick(name, pts, false);
-      this.state = 'air'; this.air = 0; this.spin = 0; this.flip = 0; this.spinV = 0; this.flipV = 0; this.grabT = {}; this.grab = 0; this.autoG = 0; this.takeSw = false;
-      this.vy = this.v * m + (pop ? 3.9 + 3.5 * this.charge : 0.5);
+      /* fell off: still counts for what was held, but sketchy */
+      const fell = why === 'side' || why === 'press' || why === 'stall';
+      if (gr.t > 0.12) this.addTrick(name, pts, fell);
+      this.state = 'air'; this.air = 0; this.spin = 0; this.flip = 0; this.flipV = 0; this.grabT = {}; this.grab = 0; this.autoG = 0; this.takeSw = this.sw;
+      /* A press is a loaded ski: let it go into the pop and the flex gives it
+         back, and it pitches you - off the nose the tail comes up and over,
+         off the tail the nose lifts. */
+      const flex = 1 + 0.4 * G.clamp(Math.abs(gr.pitch) / 0.42, 0, 1);
+      if (why !== 'kink') this.vy = this.v * m + (pop ? (3.9 + 3.5 * this.charge) * flex : 0.5);
+      if (pop && Math.abs(gr.pitch) > 0.1) this.flipV = (gr.pitch > 0 ? 1 : -1) * 1.3 * flex;
+      /* A dropped press pitches you off over the end you dropped. */
+      if (why === 'press') this.flipV = (gr.pitch > 0 ? 1 : -1) * 2.2;
+      /* Lean leaves with you as sideways drift; slipping off the side
+         puts you down next to the rail rather than on your face. */
+      this.tv += G.clamp(gr.bal * 0.25, -0.35, 0.35); this.th = this.tv;
+      if (why === 'side') { this.x += Math.sign(gr.bal) * 0.5; this.vy = Math.min(this.vy, 0); }
+      /* The rotation on the rail comes off with you. With nothing held, the
+         rider turns out of it to the nearest square stance on the same
+         release rule a spin uses - which is how a slide comes back around
+         to forwards, and how a 270 out happens. */
+      this.spinV = gr.yawV; this.spinCap = Math.abs(this.preSteer) / 0.42; this.preSteer = 0;
+      this.heldX = true; this.spinKeep = 0;
       this.charging = false; this.charge = 0; this.rail = null; this.grind = null;
-      this.emit('grindEnd', { pop });
+      this.emit('grindEnd', { pop, why });
     }
 
     crash(why, hold) {
@@ -808,7 +984,7 @@
       const run = this.run, hwS = run.hwAt(this.s);
       let x = G.clamp(this.x, -hwS * 0.55, hwS * 0.55);
       if (run.secAt(this.s).trees === 'glade') x = run.lineX(this.s);
-      this.x = x; this.th = 0; this.tv = 0; this.v = 7; this.brakeSide = 0; this.y = run.height(this.s, x); this.vy = 0;
+      this.x = x; this.th = 0; this.tv = 0; this.v = 7; this.brakeSide = 0; this.thSpin = 0; this.bSpinning = false; this.bPress = 0; this.y = run.height(this.s, x); this.vy = 0;
       this.state = 'ground'; this.bodyYaw = 0; this.sw = false; this.flip = 0; this.spin = 0; this.inv = 1.8;
       this.emit('respawn');
     }

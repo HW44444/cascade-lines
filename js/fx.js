@@ -74,6 +74,40 @@
   }
   G.Tracks = Tracks;
 
+  /* ---------------- landing marks ----------------
+     Where a rider comes down the snow is punched in: a shallow crater, darker
+     in its shaded rim, bigger for a harder hit and deeper in powder. Kept for
+     a while and faded, so a park lap leaves its history on the landings. */
+  class Marks {
+    constructor(scene, night) {
+      this.scene = scene; this.list = []; this.i = 0;
+      this.geo = new T.RingGeometry(0.35, 1, 28, 1); this.geo.rotateX(-Math.PI / 2);
+      this.col = night ? 0x2c3650 : 0xa9bdd6;
+    }
+    add(pos, size, deep) {
+      let m = this.list[this.i];
+      if (!m) {
+        m = new T.Mesh(this.geo, new T.MeshBasicMaterial({ color: this.col, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+        m.renderOrder = 2; this.scene.add(m); this.list[this.i] = m;
+      }
+      this.i = (this.i + 1) % 14;
+      const r = 0.55 + size * (0.6 + deep * 0.7);
+      m.position.set(pos.x, pos.y + 0.03, pos.z); m.scale.set(r, 1, r * 1.25);
+      m.userData.t = 0; m.userData.a = 0.32 + 0.25 * Math.min(1, size) + deep * 0.15; m.visible = true;
+    }
+    update(dt) {
+      for (const m of this.list) {
+        if (!m || !m.visible) continue;
+        m.userData.t += dt; const k = 1 - m.userData.t / 30;
+        if (k <= 0) { m.visible = false; continue; }
+        m.material.opacity = m.userData.a * Math.min(1, k * 3);
+      }
+    }
+    reset() { for (const m of this.list) if (m) m.visible = false; }
+    dispose() { for (const m of this.list) if (m) { this.scene.remove(m); m.material.dispose(); } this.geo.dispose(); }
+  }
+  G.Marks = Marks;
+
   /* ---------------- audio (all synthesised, no files) ---------------- */
   const A = (G.Audio = { ctx: null, on: true, ready: false });
   A.init = function () {

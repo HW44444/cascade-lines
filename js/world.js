@@ -13,6 +13,7 @@
   const NO = OUT.length;
   const NC = NIN + NO * 2;
   const OUTRUN = 130;
+  const KT = 0.4;          // where along a kinked rail the corner is
 
   const KICK = {
     kS: { H: 1.0, L: 6.5, w: 5, T: 4, D: 8 },
@@ -26,6 +27,9 @@
     box: { len: 12, hr: 0.45, tol: 1.1, arc: 0 },
     rainbow: { len: 13, hr: 0.5, tol: 0.85, arc: 0.9 },
     long: { len: 24, hr: 0.6, tol: 0.8, arc: 0 },
+    /* flat-down: a triangle of rise over the first two fifths, so the rail
+       bends over a corner partway along */
+    kink: { len: 18, hr: 0.6, tol: 0.8, arc: 0, kink: 0.9 },
   };
   G.KICK = KICK; G.RAILS = RAILS; G.S0 = S0; G.DS = DS;
 
@@ -169,7 +173,7 @@
             } else if (RAILS[t]) {
               const sp = RAILS[t];
               const x = lf !== null ? lf * hwS : (rnd() - 0.5) * hwS * 0.5;
-              this.rails.push({ type: t, s0: s, s1: s + sp.len, x, hr: sp.hr, arc: sp.arc, tol: sp.tol });
+              this.rails.push({ type: t, s0: s, s1: s + sp.len, x, hr: sp.hr, arc: sp.arc, tol: sp.tol, kink: sp.kink || 0 });
               const kd = { type: 'ride', s0: s - 0.9, x, w: 2.6, H: sp.hr - 0.04, L: 7.5, T: 0.5, D: 1.6, side: 1.2, ride: true };
               kd.sa = kd.s0 - kd.L; kd.len = kd.L + kd.T + kd.D;
               this.kickers.push(kd);
@@ -266,6 +270,7 @@
       }
       for (const r of this.rails) {
         r.y0 = this.gridH(r.s0, r.x) + r.hr; r.y1 = this.gridH(r.s1, r.x) + r.hr; r.m = (r.y1 - r.y0) / (r.s1 - r.s0);
+        if (r.kink) { const L = r.s1 - r.s0; r.kinkS = r.s0 + KT * L; r.kinkDm = -(r.kink / (KT * L) + r.kink / ((1 - KT) * L)); }
         for (let b = Math.floor((r.s0 - 2 + S0) / 40); b <= Math.floor((r.s1 + S0) / 40); b++) (this.rb[b] = this.rb[b] || []).push(r);
       }
       for (const o of this.orbs) { o.y = this.height(o.s, o.x) + o.h; o.taken = false; }
@@ -362,8 +367,14 @@
       out.z = this.cz[i] + (this.cz[i + 1] - this.cz[i]) * t + Math.sin(ps) * x;
       return out;
     }
-    railTop(r, s) { const t = (s - r.s0) / (r.s1 - r.s0); return r.y0 + (r.y1 - r.y0) * t + r.arc * Math.sin(Math.PI * G.clamp(t, 0, 1)); }
-    railSlope(r, s) { const t = (s - r.s0) / (r.s1 - r.s0); return r.m + ((r.arc * Math.PI) / (r.s1 - r.s0)) * Math.cos(Math.PI * t); }
+    railTop(r, s) {
+      const t = (s - r.s0) / (r.s1 - r.s0), tc = G.clamp(t, 0, 1);
+      return r.y0 + (r.y1 - r.y0) * t + r.arc * Math.sin(Math.PI * tc) + (r.kink ? r.kink * (tc < KT ? tc / KT : (1 - tc) / (1 - KT)) : 0);
+    }
+    railSlope(r, s) {
+      const L = r.s1 - r.s0, t = (s - r.s0) / L;
+      return r.m + ((r.arc * Math.PI) / L) * Math.cos(Math.PI * t) + (r.kink ? (t < KT ? r.kink / (KT * L) : -r.kink / ((1 - KT) * L)) : 0);
+    }
     project(X, Z) {
       const cx = this.cx, cz = this.cz, N = this.N;
       let best = 1e18, bi = 0;
@@ -644,7 +655,7 @@
   /* ====================================================================== */
   class World {
     constructor(run, renderer, quality) {
-      this.run = run; this.q = quality; this.disposables = [];
+      this.run = run; this.q = quality; this.disposables = []; this.renderer = renderer;
       const sky = (this.sky = G.skyFor(run.def));
       const scene = (this.scene = new T.Scene());
       scene.fog = new T.Fog(sky.fog, sky.fogNear, sky.fogFar);
@@ -1025,19 +1036,51 @@
         const m = new T.Mesh(g, mat); m.receiveShadow = true; this.featGroup.add(m);
       }
       /* rails and boxes */
-      const steel = this.own(new T.MeshStandardMaterial({ color: 0x8d99a6, roughness: 0.35, metalness: 0.7 }));
-      const paint = this.own(new T.MeshStandardMaterial({ color: acc, roughness: 0.6 }));
+      /* A metal rail is a mirror of the sky and the snow, which is most of
+         why it reads as metal at all. A small environment of this sky's own
+         colours over a white ground, prefiltered once per load. */
+      let env = null;
+      try {
+        const es = new T.Scene(), sky = this.sky, eg = new T.SphereGeometry(50, 24, 12), cols = [];
+        const top = new T.Color(sky.top), hor = new T.Color(sky.hor), snow = new T.Color(sky.night ? 0x2a3348 : 0xf4f7fb);
+        const pa = eg.attributes.position;
+        for (let i = 0; i < pa.count; i++) { const y = pa.getY(i) / 50, c = y > 0 ? hor.clone().lerp(top, Math.pow(y, 0.6)) : hor.clone().lerp(snow, Math.min(1, -y * 6)); cols.push(c.r, c.g, c.b); }
+        eg.setAttribute('color', new T.Float32BufferAttribute(cols, 3));
+        es.add(new T.Mesh(eg, new T.MeshBasicMaterial({ vertexColors: true, side: T.BackSide })));
+        const pm = new T.PMREMGenerator(this.renderer); env = this.own(pm.fromScene(es, 0.02).texture); pm.dispose();
+        eg.dispose();
+      } catch (e) { env = null; }
+      const steel = this.own(new T.MeshStandardMaterial({ color: 0xaab4bf, roughness: 0.22, metalness: 0.92, envMap: env, envMapIntensity: 1.1 }));
+      const paint = this.own(new T.MeshStandardMaterial({ color: acc, roughness: 0.45, metalness: 0.25, envMap: env, envMapIntensity: 0.6 }));
+      /* Box tops: a slick plastic deck with chevrons pointing down the line
+         and a scuffed centre where everyone slides. */
+      const deckT = (() => {
+        const c = document.createElement('canvas'); c.width = 64; c.height = 256; const g = c.getContext('2d');
+        g.fillStyle = '#' + acc.getHexString(); g.fillRect(0, 0, 64, 256);
+        g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 7;
+        for (let y = -20; y < 280; y += 44) { g.beginPath(); g.moveTo(6, y); g.lineTo(32, y + 22); g.lineTo(58, y); g.stroke(); }
+        const sc = g.createLinearGradient(0, 0, 64, 0); sc.addColorStop(0, 'rgba(255,255,255,0)'); sc.addColorStop(0.5, 'rgba(255,255,255,0.25)'); sc.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = sc; g.fillRect(0, 0, 64, 256);
+        const tx = new T.CanvasTexture(c); tx.wrapS = tx.wrapT = T.RepeatWrapping; tx.anisotropy = this.aniso; return this.own(tx);
+      })();
+      const deck = this.own(new T.MeshStandardMaterial({ map: deckT, roughness: 0.3, metalness: 0.05, envMap: env, envMapIntensity: 0.35 }));
       const white = this.own(new T.MeshStandardMaterial({ color: 0xf2f4f6, roughness: 0.7 }));
       const seg = (a, b, w, h, material, drop) => {
         const len = a.distanceTo(b), g = this.own(new T.BoxGeometry(w, h, len)), m = new T.Mesh(g, material);
         m.position.copy(a).add(b).multiplyScalar(0.5); m.position.y -= drop; m.lookAt(b.x, b.y - drop, b.z); m.castShadow = true; this.featGroup.add(m); return m;
       };
       for (const r of run.rails) {
-        const n = r.arc ? 10 : 1;
+        const n = r.arc ? 10 : r.kink ? 2 : 1;
+        const segAt = (j) => (r.kink && n === 2 ? (j === 0 ? r.s0 : j === 1 ? r.kinkS : r.s1) : r.s0 + ((r.s1 - r.s0) * j) / n);
         for (let j = 0; j < n; j++) {
-          const sa = r.s0 + ((r.s1 - r.s0) * j) / n, sb = r.s0 + ((r.s1 - r.s0) * (j + 1)) / n;
+          const sa = segAt(j), sb = segAt(j + 1);
           run.toWorld(sa, r.x, run.railTop(r, sa), v); run.toWorld(sb, r.x, run.railTop(r, sb), v2);
-          if (r.type === 'box') { seg(v, v2, 0.8, 0.4, white, 0.2); seg(v, v2, 0.62, 0.04, paint, -0.005); }
+          if (r.type === 'box') {
+            seg(v, v2, 0.8, 0.4, white, 0.2);
+            const top = seg(v, v2, 0.62, 0.04, deck, -0.005), len = v.distanceTo(v2);
+            /* repeat the chevrons along the deck at a fixed size, not stretched */
+            const uv = top.geometry.attributes.uv; for (let q = 0; q < uv.count; q++) uv.setY(q, uv.getY(q) * len / 2.4);
+          }
           else seg(v, v2, 0.13, 0.13, r.type === 'rainbow' ? paint : steel, 0.065);
         }
         const posts = Math.max(2, Math.round((r.s1 - r.s0) / 3.5));

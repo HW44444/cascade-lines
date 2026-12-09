@@ -342,7 +342,7 @@
          the same input washing out on ice leaves them upright, because the
          edge is not giving anything to lean on. A little of the input leads
          it, the way a rider commits before the ski bites. */
-      const leanT = ground ? G.clamp(-Math.atan2(sim.aLat || 0, Math.max(4, sim.nAcc || 9.8)) - sim.steer * 0.08, -0.74, 0.74) : 0;   /* the rig rolls the skis with the body, so past the old limit they read as crossed */
+      const leanT = st === 'grind' && sim.grind ? -sim.grind.bal : ground ? G.clamp(-Math.atan2(sim.aLat || 0, Math.max(4, sim.nAcc || 9.8)) - sim.steer * 0.08, -0.74, 0.74) : 0;   /* the rig rolls the skis with the body, so past the old limit they read as crossed */
       this.leanV += ((leanT - this.lean) * 150 - this.leanV * 23) * dt;
       this.lean += this.leanV * dt;
       this.hipLat = G.damp(this.hipLat, ground ? -sim.steer * 0.1 * (0.4 + spd) : 0, 7, dt);
@@ -394,7 +394,8 @@
         }
       } else {
         this.crashRot.set(0, 0, 0);
-        const press = st === 'grind' && sim.grind ? sim.grind.press * 0.28 : 0;
+        /* presses follow the sim's actual pitch, on a rail or buttering on the snow */
+        const press = st === 'grind' && sim.grind ? sim.grind.pitch * 0.75 : ground ? (sim.bPress || 0) * 0.3 : 0;
         _eu.set(sim.flip + press, -(sim.bodyYaw + this.brakeYaw), this.pitchBack * ((sim.brakeSide || bDir) >= 0 ? 1 : -1));
         _qc.setFromEuler(_eu);
         if (this.airing) {

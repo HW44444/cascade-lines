@@ -208,6 +208,25 @@ load so the springs stay soft.
 
 ---
 
+## Jibbing (`stepGrind`, `railCheck`, `endGrind`)
+
+| Piece | How it works |
+|---|---|
+| Lock-on | Entry angle is `tv` (rails run down the run). > 0.85 rad hooks the rail; > `RAIL_SMASH` m/s into it crashes. Only the along-rail speed survives, minus an impact knock |
+| Balance | Inverted pendulum `bal` across the rail (`BAL_L`), legs as a PD controller. Instability by rail (box 0.45, rail 1, rainbow 1.15), stance (sideways suits a board) and pitch. Turning halves the legs' stiffness and shoves the balance. Off past `BAL_FALL` — a slip-off, not a crash |
+| Press | The same pendulum fore/aft (`pitch`). Full stick is a holdable deep press; overshoot past `PRESS_FALL` drops the nose/tail. Rainbow apex shoves it |
+| Rotation | `yawV` spun up by the stick against rail friction, settles on quarter turns, and **carries off the rail** (`heldX = true` so the air release rule turns you out of a slide or finishes a 270 out) |
+| Off | Pop off a press is stronger (flex) and pitches you. Kinks (`r.kink`, `KT`) throw you if v²·Δm/`KINK_LEN` > g. Stalls below 1.6 m/s |
+
+On the snow, a grab key + up/down is a nose/tail **press** (`bPress`): half the
+edge grip, a little plough, and left/right pivots the skis (`BUTTER_RATE`,
+friction-limited — easier slow and light). Jump off a press is a nollie/ollie.
+Take-offs carry the carve's yaw (`thSpin`) and the transition's pitch rate.
+
+The HUD balance meter reads `G.BAL_FALL` / `G.PRESS_FALL`. Park star tiers in
+`data.js` are fixed numbers: new trick points were kept near existing grind
+values so the stars do not get trivial — check them if scoring changes.
+
 ## Rendering notes
 
 - Snow material is patched in `patchSnow` (world.js): corduroy fades out 9–40 m
@@ -218,6 +237,9 @@ load so the springs stay soft.
   the weather. Tone mapping was tried and rejected: the unlit ridgelines go grey.
 - Spray, track smear and camera follow `sim.tv` / slip angle, not the stick.
   Particles fade inside ~4 m of the lens.
+- Rails get a PMREM environment built from the sky colours (chrome), box decks a
+  chevron texture. The camera drops low and to the side while grinding
+  (`camJib`). Landings leave fading crater rings (`G.Marks` in fx.js).
 
 ## Testing
 

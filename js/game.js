@@ -101,6 +101,7 @@
       this.world.scene.add(this.rider.root);
       this.parts = new G.Particles(this.world.scene, 1400);
       this.tracks = new G.Tracks(this.world.scene, G.Save.data.gear === 'ski' ? 2 : 1, this.night);
+      if (this.marks) this.marks.dispose(); this.marks = new G.Marks(this.world.scene, this.night);
       for (const m of this.world.orbMeshes) if (m.userData.o.taken) { m.visible = false; }
       this.resize();
     }
@@ -110,6 +111,7 @@
       if (this.rider) { this.rider.dispose(); this.rider = null; }
       if (this.parts) { this.parts.dispose(); this.parts = null; }
       if (this.tracks) { this.tracks.dispose(); this.tracks = null; }
+      if (this.marks) { this.marks.dispose(); this.marks = null; }
       if (this.ghosts) { for (const k of Object.keys(this.ghosts)) this.ghosts[k].dispose(); this.ghosts = {}; }
       this.renderer.renderLists.dispose();
     }
@@ -123,6 +125,7 @@
       this.world.scene.add(this.rider.root);
       this.parts = new G.Particles(this.world.scene, 1400);
       this.tracks = new G.Tracks(this.world.scene, gear === 'ski' ? 2 : 1, !!this.world.sky.night);
+      if (this.marks) this.marks.dispose(); this.marks = new G.Marks(this.world.scene, !!this.world.sky.night);
       this.ghosts = {};
       this.night = !!this.world.sky.night;
       this.goal = G.goals(resort, def);
@@ -134,7 +137,7 @@
     }
     restart() {
       if (!this.world) return;
-      this.sim.reset(); this.world.resetOrbs(); this.tracks.reset();
+      this.sim.reset(); this.world.resetOrbs(); this.tracks.reset(); if (this.marks) this.marks.reset();
       this.beginIntro(); this.setupHud();
     }
     attract() {
@@ -410,6 +413,18 @@
     }
     updateHud() {
       const sim = this.sim, run = this.run, mph = G.Save.data.units !== 'kmh', d = this.def;
+      /* the rail balance: where the lean and the press sit against the point
+         of falling off, so the rider can see what the legs are fighting */
+      const bm = this.balEl || (this.balEl = { w: $('balMeter'), b: $('balNeedle'), p: $('pressNeedle') });
+      if (bm.w) {
+        const on = sim.state === 'grind' && !!sim.grind;
+        if (on !== this.balOn) { bm.w.classList.toggle('on', on); this.balOn = on; }
+        if (on) {
+          const bx = G.clamp(sim.grind.bal / G.BAL_FALL, -1, 1), py = G.clamp(sim.grind.pitch / G.PRESS_FALL, -1, 1);
+          bm.b.style.transform = `translateX(${(bx * 79).toFixed(1)}px)`;
+          bm.p.style.transform = `translateY(${(py * 21).toFixed(1)}px)`;
+        }
+      }
       this.setText('hudScore', G.fmt(sim.score));
       this.setText('hudTime', G.fmtTime((sim.finished ? sim.finishTime : sim.t + sim.penalty)));
       this.setText('hudSpeed', String(Math.round(sim.v * (mph ? 2.237 : 3.6))));
@@ -570,6 +585,7 @@
           case 'blocked': if (play) this.msg('Blocked (' + e.why + ')'); break;
           case 'slip': if (play) { this.msg('Ice!'); this.shake = Math.max(this.shake, 0.5); } break;
           case 'land': {
+            if (this.marks) this.marks.add(this.rider.root.position, G.clamp(-e.vn / 10, 0.25, 1.3), this.run.powAt(sim.s));
             /* the harder the hit and the deeper the snow, the bigger the cloud:
                a soft landing on a groomer puffs, a drop into powder explodes */
             const pw = this.run.powAt(sim.s), hit = G.clamp(-e.vn / 12, 0, 1.6);
@@ -660,9 +676,34 @@
           }
         }
       }
-      if (sim.state === 'grind' && rnd() < 0.7) this.parts.emit(p.x, p.y + 0.02, p.z, -fx * 3 + (rnd() - 0.5) * 3, 1 + rnd() * 2, -fz * 3 + (rnd() - 0.5) * 3, 0.25, 0.14, 1, 0.75, 0.25, 9);
+      /* Steel throws sparks; a plastic box top only sheds snow and wax. */
+      if (sim.state === 'grind' && sim.rail) {
+        const metal = sim.rail.type !== 'box', k = metal ? 0.7 : 0.45;
+        if (rnd() < k) {
+          if (metal) this.parts.emit(p.x, p.y + 0.02, p.z, -fx * 3 + (rnd() - 0.5) * 3, 1 + rnd() * 2, -fz * 3 + (rnd() - 0.5) * 3, 0.25, 0.14, 1, 0.75, 0.25, 9);
+          else this.parts.emit(p.x + (rnd() - 0.5) * 0.4, p.y + 0.05, p.z + (rnd() - 0.5) * 0.4, -fx * 1.5 + (rnd() - 0.5) * 2, 0.4 + rnd(), -fz * 1.5 + (rnd() - 0.5) * 2, 0.35, 0.12, c, c, c * 1.03, 5);
+        }
+      }
+      /* A butter grinds a circle of snow off the pressed end. */
+      if (sim.state === 'ground' && sim.bSpinning) {
+        const end = (sim.bPress < 0 ? 1 : -1) * 0.7;
+        for (let i = 0; i < 3; i++) {
+          const a = rnd() * Math.PI * 2, sp = 1.5 + rnd() * 2;
+          this.parts.emit(p.x + fx * end, p.y + 0.06, p.z + fz * end, Math.cos(a) * sp, 0.6 + rnd() * 1.4, Math.sin(a) * sp, 0.35 + rnd() * 0.3, 0.1 + rnd() * 0.1, c, c, c * 1.03);
+        }
+      }
+      /* Spinning fast in the air, the ski tips draw a faint streak: it reads
+         the rotation at a glance, the way a long exposure would. */
+      if (sim.state === 'air' && Math.abs(sim.spinV) + Math.abs(sim.flipV) > 4) {
+        const yaw = heading - (sim.bodyYaw || 0), L = this.tracks.r.length === 2 ? 0.85 : 0.7;
+        for (const sgn of [-1, 1]) {
+          const ex = p.x + Math.sin(yaw) * L * sgn, ez = p.z - Math.cos(yaw) * L * sgn;
+          this.parts.emit(ex, p.y + 0.15, ez, 0, 0, 0, 0.22, 0.07, c, c, c * 1.04, 0);
+        }
+      }
       if (sim.boosting) for (let i = 0; i < 2; i++) this.parts.emit(p.x - fx * 0.6 + (rnd() - 0.5) * 0.4, p.y + 0.3 + rnd() * 0.6, p.z - fz * 0.6 + (rnd() - 0.5) * 0.4, -fx * 4, rnd() * 1.5, -fz * 4, 0.3 + rnd() * 0.2, 0.14, 1, 0.55 + rnd() * 0.3, 0.12, 0);
       this.parts.update(dt);
+      if (this.marks) this.marks.update(dt);
       this.speedFx(dt);
     }
 
@@ -684,7 +725,11 @@
          skid or a stop you see the skis swing across the line instead of the
          whole world swinging with them. */
       this.camTh = G.damp(this.camTh, (sim.tv != null ? sim.tv : sim.th) * 0.55, 3.5, dt);
-      let dist = 7.4 + 3.0 * sp + (air ? 1.2 : 0), up = 2.9 + 1.0 * sp, orbit = 0, lookRider = 0;
+      /* On a rail the camera drops low and swings off to the side, where you
+         can see the rider against the rail - the jib angle - and eases back
+         behind when they come off. */
+      this.camJib = G.damp(this.camJib || 0, sim.state === 'grind' && mode !== 'attract' ? 1 : 0, 2.6, dt);
+      let dist = 7.4 + 3.0 * sp + (air ? 1.2 : 0) - 1.6 * this.camJib, up = 2.9 + 1.0 * sp - 1.7 * this.camJib, orbit = 0.55 * this.camJib, lookRider = 0.6 * this.camJib;
       if (mode === 'intro') { const t = G.smooth(this.introT / this.introLen); orbit = (1 - t) * 2.5; dist = G.lerp(5.2, dist, t); lookRider = 1 - t; }
       else if (mode === 'done') { orbit = Math.min(2.5, this.doneT * 0.8); dist = 6.2; lookRider = Math.min(1, this.doneT); }
       else if (mode === 'attract') { orbit = 0.45 * Math.sin(this.time * 0.11) + 0.3; dist += 2.5; up += 0.6; lookRider = 0.3; }

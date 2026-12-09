@@ -19,7 +19,7 @@
      prof: flat | crown | bowl | gully · trees: none | sparse | edge | glade
      surf: groomed | powder | moguls
      feats: evenly spaced along the section. 'a|b' puts features side by side.
-       roll, rolls3, hit, kS, kM, kL, kXL, rail, box, rainbow, long, drop3, drop5, cornice, boost */
+       roll, rolls3, hit, kS, kM, kL, kXL, rail, box, rainbow, long, kink, drop3, drop5, cornice, boost */
   const S = (len, pitch, hw, o) => {
     const sc = Object.assign({ len, pitch, hw }, o || {});
     if (sc.wave) sc.wave = Math.round(sc.wave * 0.62);      /* shorter wavelength = real, linked turns */
@@ -251,7 +251,7 @@
           real: 'paintbrush', elev: [5943, 5523],
           blurb: 'The jib park. Short, tight and stacked with rails — small takeoffs, a lot of metal, built for linking combos.',
           sections: [
-            S(750, 10, 28, { trees: 'edge', feats: ['kS|rail', 'kS|box', 'boost', 'kM|rainbow', 'kM|long', 'kM|rail', 'kL|box'] }),
+            S(750, 10, 28, { trees: 'edge', feats: ['kS|rail', 'kS|box', 'boost', 'kM|rainbow', 'kM|kink', 'kM|rail', 'kL|box'] }),
           ],
         },
         {
@@ -403,7 +403,7 @@
           id: 'bachelor-parks', name: 'Bachelor Parks', diff: 'park', lift: 'Skyliner', sky: 'dusk',
           blurb: 'Nearly a mile of park, three zones back to back. Ten sets if you can hold the combo.',
           path: [[545, 302], [572, 370], [556, 440], [572, 510], [566, 556]],
-          sections: [S(1550, 12.5, 36, { curve: 0.15, wave: 640, trees: 'edge', feats: ['kS|box', 'kM|rail', 'kM|rainbow', 'boost', 'kL|long', 'kL|box', 'kXL|rail', 'boost', 'kL|rainbow', 'kXL|long', 'kXL|box'] })],
+          sections: [S(1550, 12.5, 36, { curve: 0.15, wave: 640, trees: 'edge', feats: ['kS|box', 'kM|rail', 'kM|rainbow', 'boost', 'kL|long', 'kL|box', 'kXL|rail', 'boost', 'kL|rainbow', 'kXL|kink', 'kXL|box'] })],
         },
         {
           id: 'boomerang', name: 'Boomerang', diff: 'black', lift: 'Outback', sky: 'snow',
@@ -436,7 +436,7 @@
   ];
 
   /* Rough trick value of each feature, used to set score goals. */
-  G.FEATVAL = { roll: 60, rolls3: 150, hit: 260, kS: 300, kM: 560, kL: 850, kXL: 1200, rail: 540, box: 500, rainbow: 640, long: 860, drop3: 240, drop5: 380, cornice: 300, boost: 0 };
+  G.FEATVAL = { roll: 60, rolls3: 150, hit: 260, kS: 300, kM: 560, kL: 850, kXL: 1200, rail: 540, box: 500, rainbow: 640, long: 860, kink: 900, drop3: 240, drop5: 380, cornice: 300, boost: 0 };
 
   G.resortById = (id) => G.RESORTS.find((r) => r.id === id);
   G.runById = (resort, id) => resort.runs.find((r) => r.id === id);
