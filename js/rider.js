@@ -17,8 +17,18 @@
   }
   /* Which segments are physical, and how much of their answer to take. Left on
      G so it can be turned down to nothing at runtime and compared. */
+  /* The chest and head are pinned to the pose like the pelvis. Neither of
+     their physical positions is ever drawn - the torso and head meshes come
+     from the rig - so the only thing a free chest did was hang the arms off a
+     trunk ten or twenty centimetres from the one on screen, and the arms
+     visibly came loose from the body every turn. */
+  /* Per-point share of the physics answer, on top of `blend`. A skier steers
+     their hands through the edge change rather than letting them trail - a
+     muscle doing that is feedforward, which a PD spring cannot be - so the arms
+     take part of the body's answer: enough to carry weight and react to a
+     landing, not enough to lag a metre behind a crossover. */
+  G.ragBlendK = G.ragBlendK || { handL: 0.5, handR: 0.5, elbL: 0.6, elbR: 0.6 };
   G.rag = G.rag || { on: true, blend: 1, dyn: [
-    'chest', 'head',
     'thighL', 'shinL', 'thighR', 'shinR',
     'uarmL', 'farmL', 'uarmR', 'farmR',
   ] };
@@ -35,6 +45,8 @@
 
   const Yax = new T.Vector3(0, 1, 0), ZAX = new T.Vector3(0, 0, 1);
   const PI = Math.PI, TAU = Math.PI * 2;
+  const ACC_MAX = 3.5 * 9.81;
+  const PLANT_T = 0.5;          /* s: one pole touch, flick to follow-through */   /* the most acceleration the body is ever told it feels */
 
   G.LOOKS = [
     { name: 'Patrol', jacket: '#e2341d', pants: '#16222c', helmet: '#f4f4f1', gear: '#ffc233' },
@@ -49,14 +61,29 @@
   const P = (o) => Object.assign({ hipY: 0.74, hipZ: 0, tPitch: -0.36, tYaw: 0, tRoll: 0, head: 0, L: [-0.34, 0.62, -0.3], R: [0.34, 0.62, -0.3], body: false, gA: 0, gB: 0, gC: 0 }, o);
   const POSES = {
     ski: {
-      ride: P({ hipY: 0.88, tPitch: -0.2 }),
-      tuck: P({ hipY: 0.5, tPitch: -1.02, L: [-0.1, 0.5, -0.42], R: [0.1, 0.5, -0.42] }),
+      /* Athletic stance: ankles and knees flexed, the trunk leaning forward at
+         about the angle of the shins, hips centred over the feet, and the hands
+         out in front and a little wide - where the skier can see them at the
+         edge of their vision. Elbows bent near a right angle: hands about a
+         third of a metre under the shoulders and forty centimetres ahead of
+         them. The old targets sat 0.6 m below the shoulders, which on a 0.59 m
+         arm is an arm hanging dead straight - a rag doll, not a skier. That shin-matches-back line is what coaches look
+         for first; an upright chest over bent legs is a skier in the back seat. */
+      ride: P({ hipY: 0.85, hipZ: 0.04, tPitch: -0.36, L: [-0.37, 0.95, -0.56], R: [0.37, 0.95, -0.56] }),
+      /* A downhill tuck: back flat, hands together in front of the chin,
+         elbows in, poles tucked under the arms pointing straight back. */
+      tuck: P({ hipY: 0.5, tPitch: -1.02, L: [-0.1, 0.92, -0.68], R: [0.1, 0.92, -0.68] }),
       charge: P({ hipY: 0.45, tPitch: -0.72, L: [-0.3, 0.4, -0.2], R: [0.3, 0.4, -0.2] }),
-      brake: P({ hipY: 0.72, tPitch: -0.16, L: [-0.46, 0.62, -0.1], R: [0.46, 0.66, -0.14] }),
-      air: P({ hipY: 0.6, tPitch: -0.3, L: [-0.52, 0.86, -0.1], R: [0.52, 0.86, -0.1] }),
+      /* stopping: the chest stays facing down the hill while the skis go
+         across (the counter-rotation does that), hands forward for balance */
+      brake: P({ hipY: 0.72, tPitch: -0.3, L: [-0.44, 0.9, -0.5], R: [0.44, 0.9, -0.5] }),
+      /* a straight air: arms relaxed out in front, not thrown up */
+      air: P({ hipY: 0.6, tPitch: -0.3, L: [-0.48, 0.96, -0.44], R: [0.48, 0.96, -0.44] }),
       spin: P({ hipY: 0.5, tPitch: -0.5, L: [-0.2, 0.58, -0.26], R: [0.2, 0.58, -0.26] }),
       pop: P({ hipY: 0.87, tPitch: -0.08, L: [-0.34, 0.99, -0.06], R: [0.34, 0.99, -0.06] }),
-      land: P({ hipY: 0.84, tPitch: -0.14, L: [-0.54, 0.8, 0.0], R: [0.54, 0.8, 0.0] }),
+      /* reaching forward into the landing keeps the weight over the feet;
+         hands thrown back is how a landing ends on the tails */
+      land: P({ hipY: 0.84, tPitch: -0.3, L: [-0.44, 0.94, -0.52], R: [0.44, 0.94, -0.52] }),
       grind: P({ hipY: 0.6, tPitch: -0.3, L: [-0.55, 0.72, 0], R: [0.55, 0.72, 0] }),
       cheer: P({ hipY: 0.8, tPitch: -0.05, L: [-0.3, 1.3, -0.05], R: [0.3, 1.3, -0.05] }),
       crash: P({ hipY: 0.42, tPitch: -0.9, L: [-0.55, 0.3, 0.2], R: [0.5, 0.75, -0.2] }),
@@ -183,6 +210,7 @@
       this.spot = 0; this.twist = 0; this.prep = 0;
       this.lag = 0; this.lagV = 0; this.prevSteer = 0; this.sink = 0; this.sinkV = 0;
       this.hipLat = 0; this.counter = 0; this.headLook = 0; this.plant = 0; this.plantSide = 1; this.lastSteer = 0; this.bob = 0;
+      this.plantT = -1; this.poleSwing = 0; this.hvL = new T.Vector3(); this.hvR = new T.Vector3();
       this.crashRot = new T.Vector3(); this.crashVel = new T.Vector3();
       this.pose = {}; NUMKEYS.forEach((k) => (this.pose[k] = POSES[gear].ride[k]));
       this.handL = new T.Vector3(-0.34, 0.62, -0.3); this.handR = new T.Vector3(0.34, 0.62, -0.3);
@@ -310,12 +338,20 @@
       /* What the ground is doing to the rider, measured once here rather than
          guessed from the sim: the legs need it to work as suspension and the
          body needs it to know how much gravity its joints are holding. */
-      if (this.pPrev && dt > 1e-4) {
+      /* A jump of metres in one frame is a respawn or a restart, not motion:
+         differencing across it reads as forty g, and that went straight into
+         the body as gravity and threw the arms a metre. Start the measurement
+         over instead. */
+      if (this.pPrev && this.pPrev.distanceTo(this.root.position) > 3) { this.vPrev = null; this.acc.set(0, 0, 0); }
+      else if (this.pPrev && dt > 1e-4) {
         _v8.set(0, (this.root.position.y - this.pPrev.y) / dt, 0);
         _v8.x = (this.root.position.x - this.pPrev.x) / dt;
         _v8.z = (this.root.position.z - this.pPrev.z) / dt;
         if (this.vPrev) this.acc.lerp(_v9.copy(_v8).sub(this.vPrev).divideScalar(dt), 0.3);
         (this.vPrev || (this.vPrev = new T.Vector3())).copy(_v8);
+        /* and nothing a body can feel is past a few g - terrain sampled frame
+           to frame can report far more than a real surface delivers */
+        const am = this.acc.length(); if (am > ACC_MAX) this.acc.multiplyScalar(ACC_MAX / am);
       }
       (this.pPrev || (this.pPrev = new T.Vector3())).copy(this.root.position);
 
@@ -346,13 +382,40 @@
       this.leanV += ((leanT - this.lean) * 150 - this.leanV * 23) * dt;
       this.lean += this.leanV * dt;
       this.hipLat = G.damp(this.hipLat, ground ? -sim.steer * 0.1 * (0.4 + spd) : 0, 7, dt);
-      this.counter = G.damp(this.counter, ground ? sim.steer * (0.3 + 0.3 * spd) : 0, 6, dt);
-      this.headLook = G.damp(this.headLook, ground ? -sim.steer * 0.55 : 0, 5, dt);
-      /* plant the inside pole as the edge changes */
+      /* Angulation against inclination. Slow and in short turns a good skier
+         keeps the shoulders near level and gets the edge from the hips and
+         knees; at speed in a long turn the whole body inclines. So the share of
+         the lean the upper body takes back out falls with speed. */
+      const comp = ground ? 0.88 - 0.28 * spd : st === 'grind' ? 0.6 : 0.5;
+      /* Counter-rotation. The legs turn under a quiet upper body that keeps
+         facing down the hill - the fall line, eased toward where the rider is
+         actually going - so through a turn the chest is turned to the outside
+         of it. In a stop the skis go across and the chest stays with the
+         travel. Worked out from the slope and the skis, not from the stick. */
+      let counterT = 0;
+      if (ground) {
+        if (board) counterT = sim.steer * (0.3 + 0.3 * spd);
+        else {
+          const tvv = sim.tv != null ? sim.tv : sim.th;
+          const fl = Math.hypot(sim.gns || 0, sim.gnx || 0) > 0.04 ? Math.atan2(-(sim.gnx || 0), -(sim.gns || 0)) : tvv;
+          const face = braking ? tvv : G.wrapPi(fl) * 0.55 + tvv * 0.45, lim = braking ? 1.15 : 0.75;
+          counterT = -G.clamp(G.wrapPi(face - sim.th) * 0.85, -lim, lim);
+        }
+      }
+      this.counter = G.damp(this.counter, counterT, 6, dt);
+      /* the eyes go a little further into the turn than the chest */
+      this.headLook = G.damp(this.headLook, ground ? -sim.steer * (board ? 0.55 : 0.22) : 0, 5, dt);
+      /* Pole plant. It is a touch, not a swing: at the end of a turn the wrist
+         flicks the tip forward, the pole touches beside the new inside ski,
+         and the hand keeps travelling forward past it while the tip stays
+         where it was put. The hand itself barely moves. */
       const sgn = sim.steer > 0.22 ? 1 : sim.steer < -0.22 ? -1 : 0;
-      if (gear === 'ski' && ground && sgn !== 0 && sgn !== this.lastSteer && sim.v > 5) { this.plant = 1; this.plantSide = sgn; }
+      if (gear === 'ski' && ground && sgn !== 0 && sgn !== this.lastSteer && sim.v > 5) { this.plantT = 0; this.plantSide = sgn; }
       if (sgn !== 0) this.lastSteer = sgn;
-      this.plant = Math.max(0, this.plant - dt * 3.1);
+      if (this.plantT >= 0) { this.plantT += dt; if (this.plantT > PLANT_T || !ground) this.plantT = -1; }
+      const pp = this.plantT >= 0 ? this.plantT / PLANT_T : -1;
+      this.plant = pp >= 0 ? Math.sin(PI * pp) : 0;
+      this.poleSwing = pp < 0 ? 0 : pp < 0.3 ? Math.sin((pp / 0.3) * PI / 2) : 1 - G.smooth((pp - 0.3) / 0.7);
       this.bob += dt * (3.2 + spd * 7);
       const bDir = sim.steer < -0.1 ? -1 : 1;
       /* The skis are really across the travel in a stop now (sim.th), so the
@@ -480,7 +543,10 @@
       /* pelvis, torso, head */
       const pelYaw = board ? -PI / 2 : 0;
       this.pelvis.position.set(0, hipY, pose.hipZ);
-      this.pelvis.rotation.set(0, pelYaw, 0);
+      /* Separation: the hips come round part of the way the chest does, and
+         the waist takes the rest. */
+      const hipShare = ground && !board ? 0.35 : 0;
+      this.pelvis.rotation.set(0, pelYaw + this.counter * hipShare, 0);
       /* Follow-through. A rider is not one rigid piece: the skis change
          direction first, the hips follow, and the shoulders arrive last and
          slightly past where they were going. Driven off how fast the edge is
@@ -503,9 +569,11 @@
         this.sinkV *= Math.exp(-4.1 * h2);
         this.sink += this.sinkV * h2;
       }
-      this.torso.rotation.set(pose.tPitch, pose.tYaw + (ground ? this.counter : 0) + this.twist + (ground ? this.lag : 0),
-        pose.tRoll - this.lean * (ground ? 0.82 : 0.5), 'YXZ');
-      this.headG.rotation.set(-pose.tPitch * 0.6, pose.head + (ground ? this.headLook : 0) + this.spot, -this.lean * 0.25, 'YXZ');
+      this.torso.rotation.set(pose.tPitch, pose.tYaw + (ground ? this.counter * (1 - hipShare) : 0) + this.twist + (ground ? this.lag : 0),
+        pose.tRoll - this.lean * comp, 'YXZ');
+      /* Eyes level and looking ahead: the neck takes out the pitch and roll
+         the trunk did not, so the horizon stays flat. */
+      this.headG.rotation.set(-pose.tPitch * 0.78, pose.head + (ground ? this.headLook : 0) + this.spot, -this.lean * (1 - comp) * 0.9, 'YXZ');
       this.pelvis.updateMatrix(); this.torso.updateMatrix();
 
       /* gear tweaks while grabbing */
@@ -518,10 +586,22 @@
         this.boots[0].quaternion.copy(this.board.quaternion); this.boots[1].quaternion.copy(this.board.quaternion);
         this.boots[0].rotateY(PI / 2 - 0.25); this.boots[1].rotateY(PI / 2 + 0.1);
       } else {
-        const edge = this.lean * 0.8;
+        /* The body is tilted into the turn as a whole, and the skis are tipped
+           further than the body by the knees and hips - but only so far. Taking
+           the lean twice over put them on a 76 degree edge at full lean, past
+           anything a World Cup racer reaches; this tops out near 60. */
+        const lg = ground ? this.lean : 0, edge = lg * 0.4;
+        /* Long leg, short leg. Tilting the whole stance about the middle would
+           sink the inside ski into the snow and lift the outside one, so each
+           foot is put back on the snow: the outside leg extends, the inside one
+           folds up under the hips. And the inside ski runs a little ahead,
+           which falls out of the hips turning into the turn. */
+        const tl = Math.tan(G.clamp(lg, -0.85, 0.85)), dyL = G.clamp(0.14 * tl, -0.15, 0.15), dyR = -dyL;
+        const lead = -Math.abs(Math.sin(lg)) * 0.13, dzL = lg > 0 ? lead : 0, dzR = lg < 0 ? lead : 0;
         this.skis[0].rotation.set(pose.gB, -pose.gA, edge, 'YXZ'); this.skis[1].rotation.set(pose.gB + pose.gC, pose.gA, edge, 'YXZ');
-        this.skis[1].position.y = 0.02 + pose.gC * 0.2;
-        footL = _f1.set(-0.14, 0.12, 0.02); footR = _f2.set(0.14, 0.12 + pose.gC * 0.2, 0.02);
+        this.skis[0].position.set(-0.14, 0.02 + dyL, dzL);
+        this.skis[1].position.set(0.14, 0.02 + pose.gC * 0.2 + dyR, dzR);
+        footL = _f1.set(-0.14, 0.12 + dyL, 0.02 + dzL); footR = _f2.set(0.14, 0.12 + pose.gC * 0.2 + dyR, 0.02 + dzR);
         this.boots[0].position.copy(footL); this.boots[1].position.copy(footR);
         this.boots[0].quaternion.copy(this.skis[0].quaternion); this.boots[1].quaternion.copy(this.skis[1].quaternion);
       }
@@ -547,13 +627,33 @@
         (i ? S.ankR : S.ankL).copy(end);
       }
       const hl = this.handTarget(tgt.L, tgt.body, pelYaw, hipY, _t1), hr = this.handTarget(tgt.R, tgt.body, pelYaw, hipY, _t2);
+      if (ground && !board && Math.abs(this.lean) > 0.05) {
+        /* Keep the inside hand up and forward. Dropping it drops the inside
+           shoulder and the skier falls in; every coach says it. */
+        const h = this.lean > 0 ? hl : hr, a = Math.min(1, Math.abs(this.lean) / 0.6);
+        h.z -= 0.1 * a; h.y += 0.05 * a;
+      }
       if (gear === 'ski' && this.plant > 0 && ground) {
         const h = this.plantSide > 0 ? hr : hl;
-        h.z -= this.plant * 0.34; h.y -= this.plant * 0.1; h.x += this.plantSide * this.plant * 0.08;
+        h.z -= this.plant * 0.09; h.y -= this.plant * 0.04; h.x += this.plantSide * this.plant * 0.04;
       }
-      const hk = key === 'crash' ? 5 : 12;
-      this.handL.x = G.damp(this.handL.x, hl.x, hk, dt); this.handL.y = G.damp(this.handL.y, hl.y, hk, dt); this.handL.z = G.damp(this.handL.z, hl.z, hk, dt);
-      this.handR.x = G.damp(this.handR.x, hr.x, hk, dt); this.handR.y = G.damp(this.handR.y, hr.y, hk, dt); this.handR.z = G.damp(this.handR.z, hr.z, hk, dt);
+      /* The hands belong to the upper body. They were authored against the
+         hips, so when the chest counter-rotated and stayed level through a
+         turn the hands did not: every turn dropped the inside hand and lifted
+         the outside one by a fifth of a metre against the shoulders, which is
+         most of what read as flailing. Carry them round and level with the
+         chest. Grabs hold the skis, so those stay where they are. */
+      if (!tgt.body) {
+        _cS.set(0, 0, 0).applyMatrix4(this.torso.matrix).applyMatrix4(this.pelvis.matrix);
+        _eh.set(0, (ground ? this.counter : 0) + this.twist + (ground ? this.lag : 0), -this.lean * comp, 'YXZ');
+        _qh2.setFromEuler(_eh);
+        hl.sub(_cS).applyQuaternion(_qh2).add(_cS); hr.sub(_cS).applyQuaternion(_qh2).add(_cS);
+      }
+      /* Followed on a critically damped spring rather than an exponential
+         chase: a jump in the target then starts the hand moving smoothly
+         instead of at full speed in a single frame. */
+      const hw = key === 'crash' ? 7 : key.charAt(0) === 'g' ? 22 : 15;
+      springTo(this.handL, this.hvL, hl, hw, dt); springTo(this.handR, this.hvR, hr, hw, dt);
       const eh = _h1.set(0, -1, 0.5).applyAxisAngle(Yax, pelYaw + pose.tYaw);
       for (let i = 0; i < 2; i++) {
         const sh = _a.set(i ? 0.21 : -0.21, 0.45, 0).applyMatrix4(this.torso.matrix).applyMatrix4(this.pelvis.matrix);
@@ -607,10 +707,13 @@
         if (this.poles) {
           const p = this.poles[i], showPole = key !== 'crash';
           p.visible = showPole;
-          let back = key === 'tuck' ? 0.95 : key === 'air' || key === 'spin' || key === 'cheer' || key === 'pop' || key === 'land' ? 0.5 : key.charAt(0) === 'g' ? 0.9 : 0.62;
-          const planting = this.plant > 0 && ((i === 1) === (this.plantSide > 0));
-          if (planting) back -= this.plant * 0.95;
-          _c.set((i ? 0.12 : -0.12) * (key === 'tuck' ? 0.3 : 1) + (planting ? (i ? 0.2 : -0.2) * this.plant : 0),
+          /* Carried with the tips back and a little out, the shafts at about
+             the angle of the slope; in a tuck, tucked under the arms and
+             pointing straight back. */
+          let back = key === 'tuck' ? 1.3 : key === 'air' || key === 'spin' || key === 'cheer' || key === 'pop' || key === 'land' ? 0.55 : key.charAt(0) === 'g' ? 0.9 : 0.78;
+          const planting = this.poleSwing > 0 && ((i === 1) === (this.plantSide > 0));
+          if (planting) back -= this.poleSwing * 1.15;
+          _c.set((i ? 0.17 : -0.17) * (key === 'tuck' ? 0.15 : 1) + (planting ? (i ? 0.16 : -0.16) * this.poleSwing : 0),
             -Math.cos(back) * 1.05, Math.sin(back) * 1.05).add(end);
           place(p, end, _c);
         }
@@ -723,7 +826,7 @@
         _v6.copy(this.R2[k]).applyMatrix4(_mi);
         const d = _v6.distanceTo(S[k]);
         if (d > dev) { dev = d; (this.devv || (this.devv = new T.Vector3())).copy(_v6).sub(S[k]); this.devk = k; }
-        S[k].lerp(_v6, b);
+        S[k].lerp(_v6, b * (G.ragBlendK[k] != null ? G.ragBlendK[k] : 1));
       }
       /* how far the body ended up from what the rig asked for - the number to
          watch when deciding whether a limb is alive or merely loose */
@@ -793,6 +896,15 @@
     _qz.setFromAxisAngle(_fw, ang * k);
     q.premultiply(_qz);
   }
+  /* critically damped spring toward a target: x'' = w^2 (t - x) - 2 w x' */
+  function springTo(x, v, tg, w, dt) {
+    const h = Math.min(dt, 0.033), n = h > 0.017 ? 2 : 1, s = h / n;
+    for (let i = 0; i < n; i++) {
+      v.x += (w * w * (tg.x - x.x) - 2 * w * v.x) * s; v.y += (w * w * (tg.y - x.y) - 2 * w * v.y) * s; v.z += (w * w * (tg.z - x.z) - 2 * w * v.z) * s;
+      x.x += v.x * s; x.y += v.y * s; x.z += v.z * s;
+    }
+  }
+  const _cS = new T.Vector3(), _eh = new T.Euler(0, 0, 0, 'YXZ'), _qh2 = new T.Quaternion();
   const _f1 = new T.Vector3(), _f2 = new T.Vector3(), _a = new T.Vector3(), _c = new T.Vector3(), _k = new T.Vector3(), _h1 = new T.Vector3(), _t1 = new T.Vector3(), _t2 = new T.Vector3();
   G.Rider = Rider;
 })();

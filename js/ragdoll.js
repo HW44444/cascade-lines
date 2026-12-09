@@ -96,12 +96,21 @@
      measured inertia. It is also the stable quantity, since explicit damping
      blows up past w ~ 1/h, which is why the arms were shaking the body apart.
      [frequency, damping ratio] */
+  const ARM_W = 26;   /* rad/s: arm muscle tone, see below */
   const MOTOR = {
-    chest: [11, 1.0], head: [9, 0.9],
+    /* The head is the steadiest thing on a good skier - eyes level, fixed on
+       the line, whatever the legs are doing - and the trunk holds it there. A
+       9 rad/s neck let it nod and roll a quarter of a metre off the pose. */
+    chest: [16, 1.0], head: [22, 1.0],
     thighL: [15, 1.0], shinL: [16, 0.9], footL: [14, 0.9],
     thighR: [15, 1.0], shinR: [16, 0.9], footR: [14, 0.9],
-    uarmL: [15, 0.8], farmL: [16, 0.8],
-    uarmR: [15, 0.8], farmR: [16, 0.8],
+    /* A skier's arms are not hanging: they hold the poles out in front, and
+       the hands stay quiet while the legs turn underneath - that stillness is
+       the single clearest sign of a good skier. At 15 rad/s and 0.8 damping
+       the arms were tuned like a relaxed limb, and a one-g turn swung the
+       hands half a metre and rang them back. Firm and critically damped. */
+    uarmL: [ARM_W, 1.0], farmL: [ARM_W + 2, 1.0],
+    uarmR: [ARM_W, 1.0], farmR: [ARM_W + 2, 1.0],
   };
   /* Cap on angular acceleration, not torque: a joint may be asked for a big
      correction, but never for one no muscle could produce. */

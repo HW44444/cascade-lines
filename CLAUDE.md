@@ -195,8 +195,16 @@ The body outputs **the same joint points the IK already produced**, so meshes,
 cloth and cuffs never learn which one they got. `G.rag.blend` lerps between them
 (1 = physics, 0 = pure pose) — use it to A/B.
 
-`G.rag.dyn` lists which segments are physical. Feet and pelvis are always pinned:
-a boot is rigid and the run says where the rider is. Everything between is free.
+`G.rag.dyn` lists which segments are physical: the legs and arms. Feet, pelvis,
+**chest and head** are pinned to the pose. The chest and head physics positions
+were never drawn (those meshes come from the rig), so a free chest only hung the
+arms off a trunk 10–20 cm from the visible one. `G.ragBlendK` takes part of the
+physics answer for hands (0.5) and elbows (0.6): a PD spring cannot do the
+feedforward a real arm does through an edge change.
+
+The body is told it feels `rider.acc`, capped at `ACC_MAX` (3.5 g) and reset after
+any jump over 3 m in a frame (respawn/restart). Arms run at `ARM_W` 26 rad/s,
+critically damped — pole-holding tone, not a relaxed limb.
 
 ### Gains are derived, not tuned
 
@@ -207,6 +215,24 @@ segment, so **both** gains are sized by that segment's own central inertia, with
 load so the springs stay soft.
 
 ---
+
+### Skiing technique the rig copies
+
+Poses follow how experts are coached and how they look on film: hands ~0.3 m below
+and ~0.4 m ahead of the shoulders with elbows bent (the old targets hung the arms
+dead straight), shin and trunk at the same angle, chest facing the fall line eased
+toward the travel (`counterT`, from slope geometry, not the stick) with the hips
+taking 35% (`hipShare`), angulation share `comp` falling with speed, long
+outside leg / folded inside leg and a small inside-ski lead (foot offsets in the
+ski branch), total ski edge capped near 60°, inside hand up and forward, eyes
+level, and the pole plant as a 0.5 s wrist flick (`PLANT_T`, `poleSwing`). Hand
+targets are rotated with the chest's counter and roll before the IK, and
+followed on a critically damped spring (`springTo`).
+
+To judge arms, measure the hands **in the chest frame** — body-space distance to
+the shoulders counts chest rotation as hand motion. The probe that found all of
+this compared physics against pose per joint while gliding straight (should be
+~2 cm) and in linked turns.
 
 ## Jibbing (`stepGrind`, `railCheck`, `endGrind`)
 
@@ -323,6 +349,12 @@ These cost hours each. Every one looked like a different bug than it was.
   *along-slope* speed, so a landing that matched the flight path gained 1/cos —
   16% on a 30° landing, every jump. Horizontal speed after landing is
   `(v + vy·m)/(1+m²)`.
+- **Arms flailed: four causes stacked.** A 41 g acceleration spike on respawn
+  fed to the body as gravity; arm springs tuned like a relaxed limb; a free
+  physical chest the arms hung from but nobody could see; and hand targets that
+  ignored the chest's counter-roll, so every turn dropped one hand and lifted the
+  other ~18 cm. The hand targets also hung the arms fully straight. Peak hand
+  speed in the chest frame went from 6.2 to 2.3 m/s (p95).
 - **Rapier joint motors don't exist** in the compat build. `configureMotorModel` is
   absent — hence the hand-written PD controller.
 - **Dynamic `import()` in a classic script** resolves relative to the *script*, not
