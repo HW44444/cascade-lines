@@ -336,7 +336,13 @@
       const ground = st === 'ground';
       const braking = ground && sim.braking && sim.v > 2.5;
       /* a light spring, so edge changes roll through the body instead of snapping */
-      const leanT = ground ? -sim.steer * (0.24 + 0.52 * spd) : 0;
+      /* Lean is what balances the turn, not where the stick is: a rider tips
+         in until gravity and the sideways force the edge gives add up through
+         the feet, which is atan(a_lat / load). A carve at two g lays them over;
+         the same input washing out on ice leaves them upright, because the
+         edge is not giving anything to lean on. A little of the input leads
+         it, the way a rider commits before the ski bites. */
+      const leanT = ground ? G.clamp(-Math.atan2(sim.aLat || 0, Math.max(4, sim.nAcc || 9.8)) - sim.steer * 0.08, -0.74, 0.74) : 0;   /* the rig rolls the skis with the body, so past the old limit they read as crossed */
       this.leanV += ((leanT - this.lean) * 150 - this.leanV * 23) * dt;
       this.lean += this.leanV * dt;
       this.hipLat = G.damp(this.hipLat, ground ? -sim.steer * 0.1 * (0.4 + spd) : 0, 7, dt);
@@ -349,7 +355,9 @@
       this.plant = Math.max(0, this.plant - dt * 3.1);
       this.bob += dt * (3.2 + spd * 7);
       const bDir = sim.steer < -0.1 ? -1 : 1;
-      this.brakeYaw = G.damp(this.brakeYaw, braking ? bDir * (board ? 1.25 : 1.05) : 0, 9, dt);
+      /* The skis are really across the travel in a stop now (sim.th), so the
+         body no longer fakes it with a twist of its own. */
+      this.brakeYaw = G.damp(this.brakeYaw, 0, 9, dt);
       this.pitchBack = G.damp(this.pitchBack, braking ? 0.22 : 0, 8, dt);
       this.tilt.rotation.set(0, 0, this.lean);
       this.tilt.position.x = this.hipLat;
@@ -387,7 +395,7 @@
       } else {
         this.crashRot.set(0, 0, 0);
         const press = st === 'grind' && sim.grind ? sim.grind.press * 0.28 : 0;
-        _eu.set(sim.flip + press, -(sim.bodyYaw + this.brakeYaw), this.pitchBack * (this.brakeYaw >= 0 ? 1 : -1));
+        _eu.set(sim.flip + press, -(sim.bodyYaw + this.brakeYaw), this.pitchBack * ((sim.brakeSide || bDir) >= 0 ? 1 : -1));
         _qc.setFromEuler(_eu);
         if (this.airing) {
           /* Touchdown. Remember how the body is lying and give it a real moment

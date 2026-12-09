@@ -661,17 +661,48 @@
         const c = sun.shadow.camera; c.left = -90; c.right = 90; c.top = 90; c.bottom = -90; c.near = 10; c.far = 520;
         sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.5;
       }
+      this.skyU = { time: { value: 0 } };
       this.buildSky(); this.buildTerrain(); this.buildBackdrop(); this.buildFeatures(); this.buildScatter(); this.buildLift(); this.buildProps();
       if (sky.snow > 0) this.buildSnowfall(sky.snow);
     }
     own(o) { this.disposables.push(o); return o; }
+    cloudCover() { return { clear: 0.3, light: 0.62, medium: 0.8, heavy: 0.9, blizzard: 1 }[this.sky.wxKey] || 0.3; }
 
     buildSky() {
       const sky = this.sky, scene = this.scene;
+      /* Two things a flat gradient misses. Forward scattering: the air is
+         brightest round the sun and the horizon on the sun's side glows, so a
+         low sun hazes half the sky gold. And cloud: a thin deck, thicker the
+         worse the weather, drifting with the wind, lit from the sun's side and
+         dark underneath. Clouds are drawn on a plane above the camera and
+         squeezed to nothing at the horizon, where fog takes over. */
+      const cover = this.cloudCover();
       const mat = this.own(new T.ShaderMaterial({
-        uniforms: { top: { value: new T.Color(sky.top) }, hor: { value: new T.Color(sky.hor) }, sunDir: { value: this.sunDir }, sunCol: { value: new T.Color(sky.sun) }, glow: { value: sky.glow != null ? sky.glow : 1.0 } },
+        uniforms: { top: { value: new T.Color(sky.top) }, hor: { value: new T.Color(sky.hor) }, sunDir: { value: this.sunDir }, sunCol: { value: new T.Color(sky.sun) }, glow: { value: sky.glow != null ? sky.glow : 1.0 },
+          cover: { value: cover }, night: { value: sky.night ? 1 : 0 }, time: this.skyU.time },
         vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-        fragmentShader: 'uniform vec3 top; uniform vec3 hor; uniform vec3 sunDir; uniform vec3 sunCol; uniform float glow; varying vec3 vDir; void main(){ vec3 d = normalize(vDir); float h = clamp(d.y*1.5+0.04,0.0,1.0); vec3 c = mix(hor, top, pow(h,0.6)); float sd = max(dot(d, sunDir),0.0); c += sunCol*(pow(sd,900.0)*1.4 + pow(sd,14.0)*0.2)*glow; gl_FragColor = vec4(c,1.0); }',
+        fragmentShader: `uniform vec3 top; uniform vec3 hor; uniform vec3 sunDir; uniform vec3 sunCol; uniform float glow; uniform float cover; uniform float night; uniform float time; varying vec3 vDir;
+          float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+            return mix(mix(h2(i), h2(i+vec2(1,0)), f.x), mix(h2(i+vec2(0,1)), h2(i+vec2(1,1)), f.x), f.y); }
+          float fbm(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.03 + 7.1; a *= 0.5; } return s; }
+          void main(){
+            vec3 d = normalize(vDir); float h = clamp(d.y*1.5+0.04,0.0,1.0);
+            vec3 c = mix(hor, top, pow(h,0.6));
+            float sd = max(dot(d, sunDir),0.0);
+            vec2 sh = normalize(vec2(sunDir.x, sunDir.z) + 1e-4), dh = normalize(vec2(d.x, d.z) + 1e-4);
+            float side = max(dot(sh, dh), 0.0), low = 1.0 - smoothstep(0.0, 0.45, d.y);
+            c += sunCol * (pow(sd,900.0)*1.4 + pow(sd,14.0)*0.2 + pow(sd,4.0)*0.1 + side*side*low*0.12*(1.0 - clamp(sunDir.y*2.0, 0.0, 0.7))) * glow;
+            if (d.y > 0.0) {
+              vec2 uv = d.xz / (d.y + 0.12) * 1.4 + vec2(time * 0.006, time * 0.0025);
+              float n = fbm(uv), n2 = fbm(uv + sunDir.xz * 0.22);
+              float k = smoothstep(1.0 - cover, 1.0 - cover + 0.32, n) * smoothstep(0.0, 0.18, d.y);
+              float shade = clamp(0.55 + (n - n2) * 2.6, 0.25, 1.15);
+              vec3 cc = mix(hor * 0.78, mix(vec3(1.0), sunCol, 0.35), shade) + sunCol * pow(sd, 8.0) * 0.5 * glow;
+              cc = mix(cc, hor * 0.35 + top * 0.25, night);
+              c = mix(c, cc, k * mix(0.85, 0.5, night));
+            }
+            gl_FragColor = vec4(c,1.0); }`,
         side: T.BackSide, depthWrite: false, fog: false,
       }));
       const dome = (this.dome = new T.Mesh(this.own(new T.SphereGeometry(9000, 24, 14)), mat)); dome.renderOrder = -10; dome.frustumCulled = false; scene.add(dome);
@@ -730,15 +761,65 @@
       const texG = this.own(snowTexture('groomed', this.aniso)), texP = this.own(snowTexture('powder', this.aniso));
       this.texP = texP; this.texG = texG;
       const matG = this.own(new T.MeshStandardMaterial({ vertexColors: true, map: texG, roughness: 0.6, metalness: 0, normalMap: this.own(corduroyNormal(this.aniso)), normalScale: new T.Vector2(0.38, 0.38) }));
-      /* corduroy only between the piste markers: the groom weight rides in as a vertex attribute */
-      matG.onBeforeCompile = (sh) => {
-        const chunk = T.ShaderChunk.normal_fragment_maps;
-        sh.vertexShader = 'attribute float aGroom;\nvarying float vGroom;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGroom = aGroom;');
-        sh.fragmentShader = 'varying float vGroom;\n' + sh.fragmentShader.replace('#include <normal_fragment_maps>',
-          chunk ? chunk.replace('mapN.xy *= normalScale;', 'mapN.xy *= normalScale * vGroom;') : '#include <normal_fragment_maps>');
-        G.groomPatched = sh.fragmentShader.indexOf('normalScale * vGroom') > 0;
-      };
       const matP = this.own(new T.MeshStandardMaterial({ vertexColors: true, map: texP, roughness: 0.96, metalness: 0 }));
+      /* Sparkle. Snow is a heap of tiny ice mirrors, each tilted its own way,
+         and the ones that happen to sit at the half-angle between your eye and
+         the sun flash. So: give every few centimetres of snow a random facet,
+         and light it only when that facet lines up - which, because it depends
+         on where the eye is, twinkles as you move and stays still when you do.
+         Only in direct sun (the shadowed snow does not glitter) and only close
+         in, where a facet is bigger than a pixel. */
+      const glint = sky.night ? 0 : Math.max(0, sky.glow) * (sky.sunI > 0.4 ? 1 : sky.sunI / 0.4);
+      /* Cloud shadows: the same deck the sky draws, so the patches drifting
+         over the snow are the clouds overhead. Only where there is a sun to
+         block and enough cloud to have gaps - an overcast sky is all shadow,
+         which the lighting already is. */
+      const cv = this.cloudCover(), cs = sky.night ? 0 : (cv < 0.85 ? 0.42 : 0) * Math.min(1, sky.sunI / 0.5);
+      this.snowU = { uSun: { value: this.sunDir }, uSunCol: { value: new T.Color(sky.sun) }, uGlint: { value: glint },
+        uTime: this.skyU.time, uCover: { value: cv }, uCloudSh: { value: cs } };
+      const patchSnow = (mat, groomed) => {
+        mat.onBeforeCompile = (sh) => {
+          Object.assign(sh.uniforms, this.snowU);
+          sh.vertexShader = 'varying vec3 vWPos;\n' + (groomed ? 'attribute float aGroom;\nvarying float vGroom;\n' : '')
+            + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + (groomed ? '  vGroom = aGroom;\n' : '') + '  vWPos = (modelMatrix * vec4(position, 1.0)).xyz;');
+          let fs = 'varying vec3 vWPos;\nuniform vec3 uSun; uniform vec3 uSunCol; uniform float uGlint; uniform float uTime; uniform float uCover; uniform float uCloudSh;\n'
+            + 'float gHash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }\n'
+            + 'float cH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n'
+            + 'float cN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(cH(i), cH(i+vec2(1,0)), f.x), mix(cH(i+vec2(0,1)), cH(i+vec2(1,1)), f.x), f.y); }\n'
+            + (groomed ? 'varying float vGroom;\n' : '') + sh.fragmentShader;
+          if (groomed) {
+            /* Corduroy only between the piste markers (the groom weight rides
+               in as a vertex attribute) and only up close: past a few dozen
+               metres the ridges are finer than a pixel, and drawing them
+               anyway is what made the whole slope shimmer into moire. */
+            const chunk = T.ShaderChunk.normal_fragment_maps;
+            fs = fs.replace('#include <normal_fragment_maps>', chunk ? chunk.replace('mapN.xy *= normalScale;',
+              'mapN.xy *= normalScale * vGroom * (1.0 - smoothstep(9.0, 40.0, length(vViewPosition)));') : '#include <normal_fragment_maps>');
+          }
+          fs = fs.replace('#include <tonemapping_fragment>', `
+            {
+              vec3 wN = inverseTransformDirection(normal, viewMatrix);
+              vec3 V = normalize(cameraPosition - vWPos), H = normalize(V + uSun);
+              vec3 cell = floor(vWPos * 26.0);
+              vec3 tilt = vec3(gHash(cell), gHash(cell + 19.7), gHash(cell + 41.3)) - 0.5;
+              float facet = dot(normalize(wN + tilt * 1.3), H);
+              float d = length(cameraPosition - vWPos);
+              float lit = clamp(dot(reflectedLight.directDiffuse, vec3(0.333)) * 2.2, 0.0, 1.0);
+              float g = smoothstep(0.991, 0.9995, facet) * (1.0 - smoothstep(3.0, 26.0, d)) * lit * uGlint;
+              gl_FragColor.rgb += uSunCol * g * 1.3;
+              if (uCloudSh > 0.0) {
+                vec2 q = vWPos.xz / 420.0 + vec2(uTime * 0.006, uTime * 0.0025) * 2.4;
+                float n = 0.5 * cN(q) + 0.25 * cN(q * 2.03 + 7.1) + 0.125 * cN(q * 4.1 + 3.3);
+                float k = smoothstep(1.0 - uCover - 0.05, 1.0 - uCover + 0.3, n / 0.875);
+                gl_FragColor.rgb -= reflectedLight.directDiffuse * k * uCloudSh;
+              }
+            }
+            #include <tonemapping_fragment>`);
+          sh.fragmentShader = fs;
+          if (groomed) G.groomPatched = fs.indexOf('normalScale * vGroom') > 0;
+        };
+      };
+      patchSnow(matG, true); patchSnow(matP, false);
       const lamps = run.lamps;
       /* Night skiing: the corridor itself is lit end to end, brightest under a
          post, and the ground falls away into the dark the moment you leave it.
@@ -755,6 +836,22 @@
         const on = 1 - G.smooth((Math.abs(x) - hwI) / 9);       /* 1 on the piste, 0 off it */
         const lit = 0.7 + 0.3 * pool, dark = 0.34 + 0.16 * pool;
         return dark + (lit - dark) * on;
+      };
+      /* Tree wells. Snow under a fir is shaded all day and the branches keep
+         the fall off it, so the snow sinks into a blue-grey hollow round each
+         trunk. Bucketed by s so each vertex only looks at its neighbours. */
+      const wellB = {};
+      for (const tr of run.trees || []) { const b = Math.floor(tr.s / 6); (wellB[b] = wellB[b] || []).push(tr); }
+      const wellF = (s, x) => {
+        let w = 0; const b = Math.floor(s / 6);
+        for (let q = b - 1; q <= b + 1; q++) {
+          const L = wellB[q]; if (!L) continue;
+          for (let j = 0; j < L.length; j++) {
+            const tr = L[j], r = 1.2 + tr.sc * 2.4, ds = s - tr.s, dx = x - tr.x, d2 = ds * ds + dx * dx;
+            if (d2 < r * r) w = Math.max(w, 1 - Math.sqrt(d2) / r);
+          }
+        }
+        return w * w * (3 - 2 * w);
       };
       const RPC = 48; this.chunks = [];
       for (let i0 = 0; i0 < N - 1; i0 += RPC) {
@@ -773,6 +870,8 @@
             grm[r * NC + c] = sc.pow > 0.5 || sc.mog > 0.5 ? 0 : 1 - G.smooth(d / 14);
             if (d > 0) { const t = G.smooth(d / 16) * (sc.trees === 'edge' || sc.trees === 'glade' ? 1 : 0.6); cr = G.lerp(cr, 0.76, t); cg = G.lerp(cg, 0.82, t); cb = G.lerp(cb, 0.92, t); }
             const f = lampF(s, x, hwI), n = 0.985 + 0.03 * G.noise2(s / 9, x / 9, 5);
+            const wl = d > -2 ? wellF(s, x) : 0;
+            cr *= 1 - 0.3 * wl; cg *= 1 - 0.25 * wl; cb *= 1 - 0.14 * wl;
             col[dst] = cr * f * n; col[dst + 1] = cg * f * n; col[dst + 2] = cb * f * n;
             uv[(r * NC + c) * 2] = x / 2.6; uv[(r * NC + c) * 2 + 1] = s / 2.6;
           }
@@ -1103,6 +1202,7 @@
       for (const c of this.chunks) c.visible = c.userData.s1 > riderS - 160 && c.userData.s0 < riderS + far;
       for (const b of this.treeBands) b.visible = b.userData.s1 > riderS - 200 && b.userData.s0 < riderS + Math.min(far, 1700);
       this.dome.position.copy(camera.position);
+      if (this.skyU) this.skyU.time.value = time;
       this.rings.position.set(camera.position.x, camera.position.y * 0.82 - 260, camera.position.z);
       if (G.Wind) G.Wind.step(time);
       this.updateLift(time);

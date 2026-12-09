@@ -88,7 +88,11 @@ fast and washing out is a brake.
 | `FLAT_HOLD` | 0.08 | share of full grip a flat ski holds — why a hands-off rider slips back toward the fall line |
 | `EDGE_BITE` | 0.35 rad | edge angle by which the steel has fully bitten |
 | `VANE` | 0.5 /m | how hard a sliding ski swings back in line with its travel, per m/s |
-| `PIVOT` | 1.9 rad/s | flat-ski pivot, fades out above ~9 m/s |
+| `PIVOT` | 1.9 rad/s | flat-ski pivot, fades out above ~9 m/s (board ×1.25) |
+| `BRAKE_HOLD` / `BRAKE_ANG` | 0.5 / 1.45 rad | hockey stop: skis thrown ~83° across, edge scrubs. Matches the old 0.55–0.75 g |
+| `HEEL_GRIP` | 0.88 | board heel edge vs toe edge (regular stance; switch swaps) |
+| `CDA_SIDE` | 0.9 m² | crosswind area: pushes the line in the air, the edge must hold it on snow |
+| `BODY_MU` | 0.5 | a crashed rider sliding — keeps going on anything past ~25° |
 
 ### Skis point one way, the rider goes another
 
@@ -109,6 +113,15 @@ Movement, wind, launches and landings use `tv`. Rendering and the camera use `th
 `skid` is the slip angle scaled so 1 ≈ 25°. A landing short of square keeps its
 leftover yaw as slip angle (`th += yawRes`), so a sloppy landing costs speed in
 proportion and the rider no longer snaps straight.
+
+Braking has no direct deceleration term: it throws the skis across (`brakeSide`
+is chosen once per stop and kept — flipping mid-stop swings the skis through
+straight and lets go) and the edge does the stopping.
+
+Snow temperature varies with height (`LAPSE`, 6.5 °C/km), so `mu0` is worked out
+per step from `snow.T`. Fresh snowfall adds plough drag on groomers. Pop pushes
+along the surface normal. Landings use the full 3D normal, so sidehill landings
+bend the line; tucked or grabbed landings have a shorter leg stroke.
 
 `v` is **horizontal** speed. Drag uses the along-slope airspeed `v·secM` and
 only its horizontal share slows `v`; friction likewise.
@@ -194,6 +207,17 @@ segment, so **both** gains are sized by that segment's own central inertia, with
 load so the springs stay soft.
 
 ---
+
+## Rendering notes
+
+- Snow material is patched in `patchSnow` (world.js): corduroy fades out 9–40 m
+  (it aliased into moiré), sparkle from random per-cell facets at the sun
+  half-angle (direct light only), and cloud shadows from the same noise deck the
+  sky draws. Tree wells are baked into terrain vertex colour.
+- The sky shader has forward-scatter haze and a cloud deck whose cover follows
+  the weather. Tone mapping was tried and rejected: the unlit ridgelines go grey.
+- Spray, track smear and camera follow `sim.tv` / slip angle, not the stick.
+  Particles fade inside ~4 m of the lens.
 
 ## Testing
 

@@ -24,6 +24,11 @@
   const FLAT_HOLD = 0.08;                   // share of full grip a flat, unweighted edge holds
   const EDGE_BITE = 0.35;                   // rad: edge angle by which the steel has fully bitten
   const VANE = 0.5;                         // 1/m: how hard a sliding ski swings back in line, per m/s
+  const BRAKE_HOLD = 0.5;                   // share of full grip a set hockey-stop edge holds
+  const BRAKE_ANG = 1.45;                   // rad: how far across the travel the skis are thrown to stop
+  const HEEL_GRIP = 0.88;                   // a board's heel edge, against its toe edge
+  const CDA_SIDE = 0.9;
+  const BODY_MU = 0.5;                      // a rider sliding on their side                     // m^2: the rider side-on, for a crosswind
   const PIVOT = 1.9;                        // rad/s of flat-ski pivot, only when slow
   const SPIN = 6.5;   // rad/s while a spin key is held (about 372 deg/s)
   const FLIP = 9.5;   // rad/s while a flip key is held
@@ -58,13 +63,15 @@
        choosing dusk should change how the run feels, not move the goalposts */
     const sky = ghost || !G.skyFor ? { timeKey: 'midday', wxKey: 'clear' } : G.skyFor(def);
     const b = SNOWT[sky.timeKey] || SNOWT.midday, w = SNOWWX[sky.wxKey] || SNOWWX.clear;
-    const T = b.t + w[1], off = T + 3;
-    return {
-      mu0: 0.0305 + 0.00028 * off * off * (T > -3 ? 2.2 : 1),
-      grip: b.firm * (1 - w[0] * 0.26),
-      fresh: w[0],
-    };
+    const T = b.t + w[1];
+    return { T, mu0: muAtT(T), grip: b.firm * (1 - w[0] * 0.26), fresh: w[0] };
   }
+  /* Fastest about -3; slower colder (no meltwater film) and slower still
+     toward freezing (the film turns to slush and sucks). */
+  function muAtT(T) { const off = T + 3; return 0.0305 + 0.00028 * off * off * (T > -3 ? 2.2 : 1); }
+  /* The air cools about 6.5 degrees a kilometre of height, and the snow with
+     it: the top of Bachelor is a different wax from the bottom of Summit. */
+  const LAPSE = 0.0065;
 
   /* Loose snow has nothing for an edge to bite: grip falls away as it deepens. */
   const pwGrip = (pw) => Math.min(0.55, pw * 0.5);
@@ -128,10 +135,14 @@
          print them; density is worked out once for each end of the run */
       const ev = (run && run.def && run.def.elev) || [6000, 5000];
       this.rhoTop = rhoAt(ev[0] * 0.3048); this.rhoBot = rhoAt(ev[1] * 0.3048);
+      this.eTop = ev[0] * 0.3048; this.eBot = ev[1] * 0.3048;
       this.skid = 0; this.gLoad = 1; this.nAcc = g;
       /* swing weight: a board is shorter than a pair of skis and comes round
          that bit more willingly */
       this.swing = this.gear === 'board' ? 0.94 : 1;
+      /* and it pivots on a shorter, wider base, so a slow board comes round
+         under the feet more easily than a pair of long skis */
+      this.pivot = PIVOT * (this.gear === 'board' ? 1.25 : 1);
       this.inertia = 1; this.Iprev = 1; this.phase = 0; this.chatter = 0; this.impactG = 0; this.fore = 0;
       this.reset();
     }
@@ -196,7 +207,7 @@
          company when it does not - and that gap is what a skid IS. Before
          this they were the same number, so a ski could never be pushed
          sideways and a "skid" was only a penalty with nothing moving. */
-      if (this.v < 0.5) this.tv = this.th;   /* nothing to point a velocity along */
+      if (this.v < 0.5 && !braking) this.tv = this.th;   /* nothing to point a velocity along */
       const ct = Math.cos(this.tv), st = Math.sin(this.tv);
       const m = gs * ct + gx * st;            /* grade along the way you are going */
       this.slope = m;
@@ -242,19 +253,28 @@
          changes the arc rather than the hold. So with no input a rider on a
          sidehill slips down it - which is the real reason skis drift back to
          the fall line, and why this no longer needs a made-up pull to do it. */
-      const hold = FLAT_HOLD + (1 - FLAT_HOLD) * Math.min(1, edge / EDGE_BITE);
+      let hold = FLAT_HOLD + (1 - FLAT_HOLD) * Math.min(1, edge / EDGE_BITE);
+      /* A hockey stop is a deliberately set edge with the skis thrown across. */
+      if (braking) hold = Math.max(hold, BRAKE_HOLD);
+      /* On a board one edge is the toes and the other the heels, and the heel
+         edge has the shorter lever - calf and ankle against the highback
+         rather than the whole foot - so it holds less. Regular stance, so a
+         right turn is toeside; riding switch swaps them. */
+      const heel = this.gear === 'board' && (dir > 0) === this.sw ? HEEL_GRIP : 1;
       /* Riding backwards the shovel is behind you and the tail is doing the
          steering, which it was not shaped to do. Ice takes the edges away. */
       const grip = EDGE_MU * (1 + this.eff.grip) * this.snow.grip * hold
                  * (1 - pwGrip(run.powAt(s))) * (1 - 0.32 * back) * (this.sw ? 0.84 : 1)
-                 * (this.slip > 0 ? 0.25 : 1);
+                 * (this.slip > 0 ? 0.25 : 1) * heel;
       /* A hard edge near its limit does not let go cleanly: it bites, slips a
          little, bites again. That is chatter, and it is why ice feels like it
          is trying to shake the ski out from under you. */
-      this.phase += dt;
+      /* stick-slip runs at a fixed length along the snow, so its frequency
+         climbs with speed: a buzz at race pace, a judder when slow */
+      this.phase += dt * this.v * 1.85;
       const onEdge = this.skid > 0.02 && this.skid < 0.55 && this.v > 15 && this.snow.grip > 0.92 && run.powAt(s) < 0.15;
       this.chatter = G.damp(this.chatter, onEdge ? 1 : 0, 7, dt);
-      const aGrip = grip * this.nAcc * (1 - 0.09 * this.chatter * (0.5 + 0.5 * Math.sin(this.phase * 44)));
+      const aGrip = grip * this.nAcc * (1 - 0.09 * this.chatter * (0.5 + 0.5 * Math.sin(this.phase)));
 
       /* ---- where the skis point ------------------------------------------
          An edged ski follows its own arc: it yaws at v/R whether or not the
@@ -264,11 +284,28 @@
          is, harder the faster it goes - so a skid settles at whatever angle
          those two agree on, and lets go when the rider eases off. */
       const beta = G.wrapPi(this.th - this.tv);
-      let omega = Math.abs(this.steer) < 0.02 ? 0 : (dir * this.v * Math.cos(beta)) / Rc;
-      /* slow enough and nobody carves - they pivot the skis across and push */
-      omega += dir * Math.abs(this.steer) * PIVOT * Math.max(0, 1 - this.v / 9);
-      omega *= (braking ? 1.25 : 1) * (tuck ? 0.72 : 1);
-      omega -= (VANE * this.v + 0.8) * beta;
+      let omega;
+      if (braking) {
+        /* Hockey stop: throw the skis nearly square to the travel and stand
+           on the edge. Nothing here slows the rider directly - the edge below
+           does, scraping away sideways velocity at full grip, which is all a
+           real stop is. Square is the point: any less and the edge turns the
+           rider instead of stopping them. Pick the side that the skis can get
+           to without pointing back up the hill. */
+        /* chosen once, at the start of the stop, and kept: flipping sides
+           mid-stop swings the skis back through straight and lets go */
+        let side = this.brakeSide || (this.steer < -0.1 ? -1 : 1);
+        if (!this.brakeSide && Math.abs(this.tv + side * BRAKE_ANG) > 2.1) side = -side;
+        this.brakeSide = side;
+        omega = G.wrapPi(this.tv + side * BRAKE_ANG - this.th) * 9;
+      } else {
+        this.brakeSide = 0;
+        omega = Math.abs(this.steer) < 0.02 ? 0 : (dir * this.v * Math.cos(beta)) / Rc;
+        /* slow enough and nobody carves - they pivot the skis across and push */
+        omega += dir * Math.abs(this.steer) * this.pivot * Math.max(0, 1 - this.v / 9);
+        omega *= tuck ? 0.72 : 1;
+        omega -= (VANE * this.v + 0.8) * beta;
+      }
       this.th += omega * dt;
 
       /* ---- what the snow does to the velocity -----------------------------
@@ -278,6 +315,10 @@
          down it. The old version only ever pushed along the skis. */
       const pushK = (this.nAcc / secN) * dt;
       let u = this.v * ct - gs * pushK, w = this.v * st - gx * pushK;
+      /* A crosswind leans on the rider's side, and the edge has to hold that
+         too: in a real blow you carve into it or get walked across the run. */
+      const aw = this.windAcross() * dt;
+      u -= st * aw; w += ct * aw;
       /* Then the edge. Whatever velocity is not along the ski it must take
          away, and it can only take aGrip*dt of it a step. When it manages, the
          velocity is turned, not slowed - a force square to the motion does no
@@ -292,6 +333,9 @@
       if (Math.abs(lat) <= cap) { lat2 = 0; spd = vNow; }
       else { lat2 = lat - Math.sign(lat) * cap; spd = Math.hypot(along, lat2); }
       this.gLoad = Math.hypot(Math.min(Math.abs(lat), cap) / dt, this.nAcc) / g;
+      /* sideways force the edge is actually giving, positive to the right -
+         what the rider has to lean against */
+      this.aLat = G.damp(this.aLat || 0, (-Math.sign(lat) * Math.min(Math.abs(lat), cap)) / dt, 12, dt);
       if (spd > 1e-3) this.tv = lat2 ? Math.atan2(along * fy + lat2 * fx, along * fx - lat2 * fy) : this.th;
       this.v = spd;
       /* skid reads the slip angle itself: 0 tracking clean, 1 by about 25
@@ -307,8 +351,13 @@
       /* Friction against the snow, by how fast you are going over it: dry and
          grabby from a standstill, lowest once the ski has warmed a film under
          itself, creeping up again when that film gets thick enough to drag. */
-      const mu = (this.snow.mu0 * (0.62 + 0.38 / (1 + this.v / 5)) + 0.0003 * this.v
-                + this.sink * 0.065 + Math.min(off, 6) * 0.035) * (1 - this.eff.speed * 0.85);
+      /* the snow's own temperature here, by height on the mountain */
+      const eHere = this.eTop + (this.eBot - this.eTop) * G.clamp(s / Math.max(1, run.L), 0, 1);
+      const mu0 = muAtT(this.snow.T + LAPSE * ((this.eTop + this.eBot) / 2 - eHere));
+      /* new snow lying on a groomer is a few centimetres to push through */
+      const mu = (mu0 * (0.62 + 0.38 / (1 + this.v / 5)) + 0.0003 * this.v
+                + this.sink * 0.065 + Math.min(off, 6) * 0.035
+                + this.snow.fresh * (1 - pw) * 0.014) * (1 - this.eff.speed * 0.85);
       /* Frontal area follows the actual shape, not a tuck flag: easing out of
          a tuck feeds in drag gradually, and a turn opens the rider up a bit. */
       const tuckAmt = G.clamp(-iy, 0, 1), brakeAmt = G.clamp(iy, 0, 1);
@@ -322,7 +371,6 @@
       let drag = ((0.5 * this.rho() * cda / MASS) * vrel * Math.abs(vrel)) / secM;
       if (sc.mog) drag += 0.004 * this.v * this.v;   /* bumps, not air */
       let a = 0;
-      if (braking) a -= 6 + 0.14 * this.v;
       if (this.boosting) { a += 6; drag *= 0.8; }
       a -= (mu * this.nAcc) / secM + drag
          + 0.0004 * (1 - this.eff.grip * 1.6) * Math.abs(this.steer) * this.v * this.v;
@@ -335,7 +383,10 @@
       const cv = Math.cos(this.tv), sv = Math.sin(this.tv);
       const ds = (this.v * cv * dt) / jac;
       this.s += ds; this.x += this.v * sv * dt;
-      this.th = G.clamp(this.th - k * ds, -1.6, 1.6); this.tv = G.clamp(this.tv - k * ds, -1.6, 1.6);
+      /* travel never points back up the run; the skis may, a little, when
+         they are thrown across to stop */
+      const thLim = braking ? 2.2 : 1.6;
+      this.th = G.clamp(this.th - k * ds, -thLim, thLim); this.tv = G.clamp(this.tv - k * ds, -1.6, 1.6);
       if (this.s > run.L - 14) { this.s = run.L - 14; this.v = 0; }
       if (this.gates.length) this.checkGates(prevS, prevX);
 
@@ -352,7 +403,13 @@
       this.y = hN; this.vy = this.v * m;
       let launched = false;
       if (this.charging && !jump) {
-        this.vy = this.v * Math.max(mB, m) + 4.7 + 4.9 * this.charge; launched = true; this.emit('pop', { charge: this.charge });
+        /* Legs push square to the snow they stand on, not straight up: on a
+           pitch part of the pop goes down the hill. */
+        const J = 4.7 + 4.9 * this.charge, gsN = this.gns, gxN = this.gnx;
+        const sN = Math.sqrt(1 + gsN * gsN + gxN * gxN), vy0 = this.v * Math.max(mB, m);
+        const uu = this.v * Math.cos(this.tv) - (J * gsN) / sN, ww = this.v * Math.sin(this.tv) - (J * gxN) / sN;
+        this.v = Math.hypot(uu, ww); if (this.v > 1e-3) { const d = Math.atan2(ww, uu) - this.tv; this.tv += d; this.th += d; }
+        this.vy = vy0 + J / sN; launched = true; this.emit('pop', { charge: this.charge });
       } else if (this.v > 5 && (this.v * this.v * (mB - mA)) / 1.6 > g * (sc.mog && this.v < 22 && run.featH(this.s, this.x) < 0.05 ? 9 : 1.6)) {
         this.vy = this.v * mB;
         if (this.charging) { this.vy += (4.7 + 4.9 * this.charge) * 0.75; this.emit('pop', { charge: this.charge }); }
@@ -388,6 +445,16 @@
       return W.v.x * Math.sin(psi) + W.v.z * Math.cos(psi);
     }
 
+    /* Sideways push of the wind, as an acceleration to the rider's right:
+       side-on area, still air for ghosts. */
+    windAcross() {
+      const W = G.Wind;
+      if (this.ghost || !W || !W.v) return 0;
+      const psi = this.run.psiAt(this.s) + this.tv;
+      const wx = W.v.x * Math.cos(psi) + W.v.z * Math.sin(psi);
+      return (0.5 * this.rho() * CDA_SIDE / MASS) * wx * Math.abs(wx);
+    }
+
     /* The gradient of the snow along the way the rider is travelling. */
     slopeAt(s, x) {
       const e = 0.6, c = Math.cos(this.tv), sn = Math.sin(this.tv), run = this.run;
@@ -420,6 +487,9 @@
       const kA = (0.5 * this.rho() * cdaAir / MASS) * Vair * (1 - this.eff.speed) * dt;
       this.v -= kA * vrelA; this.vy -= kA * this.vy;
       if (this.boosting && this.v < 38) this.v += 3 * dt;
+      /* nothing to hold an edge against up here: a crosswind simply drifts
+         the line, more the slower you are going */
+      if (this.v > 2) this.tv += (this.windAcross() / this.v) * dt;
       const k = run.kapAt(this.s), jac = Math.max(0.35, 1 - k * this.x);
       const ds = (this.v * Math.cos(this.tv) * dt) / jac;
       this.s += ds; this.x += this.v * Math.sin(this.tv) * dt; this.th -= k * ds; this.tv -= k * ds;
@@ -447,7 +517,7 @@
          down. It is the skater pulling their arms in, and it is why a
          grabbed spin comes round quicker than the same spin held open -
          and why letting go of a grab late is how you stop one. */
-      const tuckA = G.clamp(-iy, 0, 1);
+      const tuckA = (this.tuckA = G.clamp(-iy, 0, 1));
       const Iwant = this.swing * (1 - 0.3 * (this.grab ? 1 : 0) - 0.1 * tuckA);
       this.inertia = G.damp(this.inertia, Iwant, 9, dt);
       if (this.Iprev > 0.05) {
@@ -553,7 +623,12 @@
     land(hN) {
       const run = this.run, e = 0.6, c = Math.cos(this.tv), sn = Math.sin(this.tv);
       const m = (run.height(this.s + e * c, this.x + e * sn) - run.height(this.s - e * c, this.x - e * sn)) / (2 * e);
-      const vn = (this.vy - this.v * m) / Math.sqrt(1 + m * m);
+      /* Speed into the snow along its real normal, cross-slope included: a
+         sidehill landing is harder than its pitch along the travel suggests. */
+      const lgs = (run.height(this.s + e, this.x) - run.height(this.s - e, this.x)) / (2 * e);
+      const lgx = (run.height(this.s, this.x + e) - run.height(this.s, this.x - e)) / (2 * e);
+      const secL = Math.sqrt(1 + lgs * lgs + lgx * lgx);
+      const vn = (this.vy - this.v * (lgs * c + lgx * sn)) / secL;
       this.y = hN;
       /* The skis can be across the travel as well as the body round from square:
          take off mid-skid and you land mid-skid. Both count. */
@@ -576,7 +651,10 @@
          again the speed is more than twice the landing. It also says why the
          same drop onto a steep landing is nothing and onto the flat is a lot,
          and why knee-deep snow forgives so much - it lengthens the stroke. */
-      const stroke = 0.45 + deep * 0.55;
+      /* The legs are the stroke. Land in a tuck and they are already folded;
+         land holding a grab and they are locked. Either way there is less
+         travel left to stop in. */
+      const stroke = (0.45 + deep * 0.55) * (1 - 0.32 * (this.tuckA || 0)) * (this.grab ? 0.8 : 1);
       this.impactG = (vn * vn) / (2 * stroke * g);
       const load = Math.max(0, yawErr / yawLim - 0.42) * 1.5
         + Math.max(0, flipErr / flipLim - 0.42) * 1.6
@@ -613,7 +691,12 @@
            stopped at the along-slope speed and stored THAT as v, which on a
            landing matching the flight path handed back speed that was never
            there - sixteen per cent on a thirty degree landing, every time. */
-        const vAlong = (this.v + this.vy * m) / (1 + m * m);
+        /* Take the normal part out of the full 3D velocity and keep the rest,
+           cross-slope included, so a sidehill landing bends the line. */
+        const kn = vn / secL;
+        const uL = this.v * c + kn * lgs, wL = this.v * sn + kn * lgx;
+        const vAlong = Math.hypot(uL, wL);
+        if (vAlong > 1e-3) { const d = G.wrapPi(Math.atan2(wL, uL) - this.tv); this.tv += d; this.th += d; }
         this.v = Math.max(2, Math.min(vAlong, this.v * 1.18))
                * (sketchy ? 0.8 : 1 - Math.min(0.1, this.impactG * 0.006));
       }
@@ -647,7 +730,12 @@
     stepGrind(dt, inp) {
       const run = this.run, gr = this.grind, r = gr.r; gr.t += dt;
       const m = run.railSlope(r, this.s);
-      let a = (-g * m) / (1 + m * m) - 0.05 * g; if (this.boosting && this.v < 36) a += 5;
+      /* Sliding friction on the rail, paid out of the load the rail carries
+         (g cos of its pitch). Plastic box tops are grabbier than a steel rail,
+         and turning sideways puts more base on it than a 50-50 does. */
+      const sideOn = Math.abs(this.bodyYaw - Math.round(this.bodyYaw / PI) * PI) > PI / 4;
+      const muR = (r.type === 'box' ? 0.075 : 0.042) * (sideOn ? 1.35 : 1);
+      let a = (-g * m) / (1 + m * m) - (muR * g) / Math.sqrt(1 + m * m); if (this.boosting && this.v < 36) a += 5;
       this.v = Math.max(4, this.v + a * dt);
       const k = run.kapAt(this.s), jac = Math.max(0.35, 1 - k * this.x);
       this.s += (this.v * dt) / jac; this.x = G.damp(this.x, r.x, 22, dt); this.th = G.damp(this.th, 0, 14, dt); this.tv = this.th;
@@ -697,7 +785,17 @@
       const run = this.run; this.crashT -= dt;
       const hN = run.height(this.s, this.x);
       if (this.y > hN + 0.05) { this.vy -= g * dt; this.y += this.vy * dt; if (this.y < hN) this.y = hN; }
-      else { this.y = hN; this.v = Math.max(0, this.v - 13 * dt); }
+      else {
+        /* A body sliding on snow has a friction coefficient around a half -
+           far more than a ski, far less than the old flat 13 m/s^2 assumed. On
+           anything steeper than about 25 degrees that loses to gravity, and a
+           fallen rider keeps going down the hill, as they do. */
+        this.y = hN;
+        const e = 0.6, gs = (run.height(this.s + e, this.x) - run.height(this.s - e, this.x)) / (2 * e);
+        const gx = (run.height(this.s, this.x + e) - run.height(this.s, this.x - e)) / (2 * e);
+        const mC = gs * Math.cos(this.tv) + gx * Math.sin(this.tv), sec = Math.sqrt(1 + gs * gs + gx * gx);
+        this.v = Math.max(0, this.v + ((-g * mC) / (sec * sec) - (BODY_MU * g) / sec) * dt);
+      }
       const k = run.kapAt(this.s), jac = Math.max(0.35, 1 - k * this.x);
       const ds = (this.v * Math.cos(this.tv) * dt) / jac;
       this.s += ds; this.x += this.v * Math.sin(this.tv) * dt; this.th -= k * ds; this.tv -= k * ds;
@@ -710,7 +808,7 @@
       const run = this.run, hwS = run.hwAt(this.s);
       let x = G.clamp(this.x, -hwS * 0.55, hwS * 0.55);
       if (run.secAt(this.s).trees === 'glade') x = run.lineX(this.s);
-      this.x = x; this.th = 0; this.tv = 0; this.v = 7; this.y = run.height(this.s, x); this.vy = 0;
+      this.x = x; this.th = 0; this.tv = 0; this.v = 7; this.brakeSide = 0; this.y = run.height(this.s, x); this.vy = 0;
       this.state = 'ground'; this.bodyYaw = 0; this.sw = false; this.flip = 0; this.spin = 0; this.inv = 1.8;
       this.emit('respawn');
     }

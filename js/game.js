@@ -99,7 +99,7 @@
       this.world = new G.World(run, this.renderer, this.quality);
       this.night = !!this.world.sky.night;
       this.world.scene.add(this.rider.root);
-      this.parts = new G.Particles(this.world.scene, 700);
+      this.parts = new G.Particles(this.world.scene, 1400);
       this.tracks = new G.Tracks(this.world.scene, G.Save.data.gear === 'ski' ? 2 : 1, this.night);
       for (const m of this.world.orbMeshes) if (m.userData.o.taken) { m.visible = false; }
       this.resize();
@@ -121,7 +121,7 @@
       this.sim = new G.Sim(run, gear);
       this.rider = new G.Rider(gear, G.kitLook());
       this.world.scene.add(this.rider.root);
-      this.parts = new G.Particles(this.world.scene, 700);
+      this.parts = new G.Particles(this.world.scene, 1400);
       this.tracks = new G.Tracks(this.world.scene, gear === 'ski' ? 2 : 1, !!this.world.sky.night);
       this.ghosts = {};
       this.night = !!this.world.sky.night;
@@ -569,7 +569,14 @@
           }
           case 'blocked': if (play) this.msg('Blocked (' + e.why + ')'); break;
           case 'slip': if (play) { this.msg('Ice!'); this.shake = Math.max(this.shake, 0.5); } break;
-          case 'land': this.shake = Math.max(this.shake, G.clamp(-e.vn / 22, 0.15, 1)); this.burst(26, 4 + Math.min(6, -e.vn * 0.4)); if (play) A.land(G.clamp(-e.vn / 20, 0, 1)); break;
+          case 'land': {
+            /* the harder the hit and the deeper the snow, the bigger the cloud:
+               a soft landing on a groomer puffs, a drop into powder explodes */
+            const pw = this.run.powAt(sim.s), hit = G.clamp(-e.vn / 12, 0, 1.6);
+            this.shake = Math.max(this.shake, G.clamp(-e.vn / 22, 0.15, 1));
+            this.burst(Math.round(14 + 30 * hit + 50 * pw * (0.4 + hit)), 2.5 + Math.min(6, -e.vn * 0.35) + pw * 3, 1 + pw * 1.2);
+            if (play) A.land(G.clamp(-e.vn / 20, 0, 1)); break;
+          }
           case 'trick': if (play) { this.popTrick(e); A.trick(e.n); if (!G.Save.data.seenHint) { G.Save.data.seenHint = true; G.Save.write(); $('hudHint').hidden = true; } } break;
           case 'bank': if (play) { const el = $('hudScore'); el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); if (e.n > 1) { this.msg(e.n + ' trick combo  +' + G.fmt(e.gain), 'good'); A.bank(); } } break;
           case 'lost': if (play && e.pts > 0) this.msg('Combo lost', 'bad'); break;
@@ -600,47 +607,83 @@
       ev.length = 0;
     }
 
-    burst(n, power) {
-      const p = this.rider.root.position, c = this.night ? 0.62 : 1;
+    burst(n, power, big) {
+      const p = this.rider.root.position, c = this.night ? 0.62 : 1, k = big || 1;
       for (let i = 0; i < n; i++) {
         const a = this.rnd() * Math.PI * 2, r = power * (0.3 + this.rnd() * 0.7);
-        this.parts.emit(p.x, p.y + 0.1, p.z, Math.cos(a) * r, 1 + this.rnd() * power * 0.6, Math.sin(a) * r, 0.45 + this.rnd() * 0.45, 0.16 + this.rnd() * 0.2, c, c, c * 1.03);
+        this.parts.emit(p.x, p.y + 0.1, p.z, Math.cos(a) * r, 1 + this.rnd() * power * 0.6, Math.sin(a) * r, (0.45 + this.rnd() * 0.45) * k, (0.16 + this.rnd() * 0.2) * k, c, c, c * 1.03, 7 / k);
       }
     }
     updateFx(dt) {
       const sim = this.sim, p = this.rider.root.position, run = this.run, rnd = this.rnd;
-      const heading = run.psiAt(sim.s) + sim.th;
+      const psi = run.psiAt(sim.s), heading = psi + sim.th, travel = psi + (sim.tv != null ? sim.tv : sim.th);
       const fx = Math.sin(heading), fz = -Math.cos(heading), rx = Math.cos(heading), rz = Math.sin(heading);
+      const tx = Math.sin(travel), tz = -Math.cos(travel), trx = Math.cos(travel), trz = Math.sin(travel);
+      /* how far the skis are across the way they are going: 0 carving, 1 square */
+      const across = Math.sin(G.wrapPi(sim.th - (sim.tv != null ? sim.tv : sim.th)));
       const c = this.night ? 0.62 : 1;
       if (sim.state === 'ground' && sim.v > 1.5) {
         this.trackD += sim.v * dt;
         if (this.trackD > 0.5) {
           this.trackD = 0;
-          const y = p.y + 0.035, wide = sim.braking ? 0.3 : 0;
+          /* A carved track is two pencil lines. A skidded one is a smear: the
+             ski sweeps its own length sideways, so the mark is as wide as the
+             ski is long times how far across it is, laid square to the travel
+             rather than to the ski. */
+          const y = p.y + 0.035, smear = Math.abs(across) * (this.tracks.r.length === 2 ? 0.75 : 0.65);
+          const ax = smear > 0.08 ? trx : rx, az = smear > 0.08 ? trz : rz;
           if (this.tracks.r.length === 2) {
-            for (let k = 0; k < 2; k++) { const o = (k ? 0.14 : -0.14), w = 0.05 + wide; this.tracks.push(k, p.x + rx * (o - w), y, p.z + rz * (o - w), p.x + rx * (o + w), y, p.z + rz * (o + w)); }
-          } else { const w = 0.1 + wide + Math.abs(sim.steer) * 0.05; this.tracks.push(0, p.x - rx * w, y, p.z - rz * w, p.x + rx * w, y, p.z + rz * w); }
+            for (let k = 0; k < 2; k++) { const o = (k ? 0.14 : -0.14), w = 0.05 + smear * 0.5; this.tracks.push(k, p.x + rx * o - ax * w, y, p.z + rz * o - az * w, p.x + rx * o + ax * w, y, p.z + rz * o + az * w); }
+          } else { const w = 0.1 + smear + Math.abs(sim.steer) * 0.05; this.tracks.push(0, p.x - ax * w, y, p.z - az * w, p.x + ax * w, y, p.z + az * w); }
         }
-        /* spray off the edges */
-        const pow = run.powAt(sim.s);
-        const amt = (Math.abs(sim.steer) * sim.v * 0.09 + (sim.braking ? sim.v * 0.25 : 0) + pow * sim.v * 0.065) * dt * 60;
-        let n = Math.floor(amt * 1.6) + (rnd() < (amt * 1.6) % 1 ? 1 : 0); if (n > 14) n = 14;
-        const sd = sim.steer > 0 ? -1 : 1;
+        /* Spray is snow the edge scrapes off, so it comes from the skid: how
+           much is sliding sideways (v times how far across), thrown out the
+           way the skis are sliding and on along the travel. A clean carve
+           throws a thin ribbon; a hockey stop throws a wall. */
+        const pow = run.powAt(sim.s), slide = sim.v * Math.abs(across);
+        const amt = (slide * 0.16 + Math.abs(sim.aLat || 0) * 0.02 * G.clamp(sim.v / 10, 0, 1) + pow * sim.v * 0.03) * dt * 60;
+        let n = Math.floor(amt * 1.6) + (rnd() < (amt * 1.6) % 1 ? 1 : 0); if (n > 18) n = 18;
+        const sd = across !== 0 ? (across > 0 ? -1 : 1) : (sim.steer > 0 ? -1 : 1);
         for (let i = 0; i < n; i++) {
-          const sp = 1.5 + rnd() * 3.5 + (sim.braking ? 2 : 0);
+          const sp = 1.2 + rnd() * 3 + Math.min(6, slide * 0.25);
           this.parts.emit(p.x + rx * sd * 0.2 - fx * 0.5, p.y + 0.08, p.z + rz * sd * 0.2 - fz * 0.5,
-            rx * sd * sp + fx * sim.v * 0.35, 1.2 + rnd() * 2.6, rz * sd * sp + fz * sim.v * 0.35, 0.3 + rnd() * 0.4, 0.1 + rnd() * 0.16, c, c, c * 1.03);
+            rx * sd * sp + tx * sim.v * 0.45, 1.2 + rnd() * (2 + slide * 0.12), rz * sd * sp + tz * sim.v * 0.45, 0.3 + rnd() * 0.4, 0.1 + rnd() * 0.16, c, c, c * 1.03);
+        }
+        /* Deep snow at speed: the skis plane and throw a rooster tail of
+           powder up behind, big soft particles that hang in the air. */
+        if (pow > 0.25 && sim.v > 7) {
+          let m = Math.min(6, pow * sim.v * 0.05 * dt * 60); m = Math.floor(m) + (rnd() < m % 1 ? 1 : 0);
+          for (let i = 0; i < m; i++) {
+            const sp = sim.v * (0.12 + rnd() * 0.12);
+            this.parts.emit(p.x - tx * 0.8 + (rnd() - 0.5) * 0.6, p.y + 0.15, p.z - tz * 0.8 + (rnd() - 0.5) * 0.6,
+              tx * sim.v * 0.7 + (rnd() - 0.5) * 1.5, 1.5 + rnd() * sp * 0.5, tz * sim.v * 0.7 + (rnd() - 0.5) * 1.5, 0.4 + rnd() * 0.35, 0.22 + rnd() * 0.2, c, c, c * 1.03, 3);
+          }
         }
       }
       if (sim.state === 'grind' && rnd() < 0.7) this.parts.emit(p.x, p.y + 0.02, p.z, -fx * 3 + (rnd() - 0.5) * 3, 1 + rnd() * 2, -fz * 3 + (rnd() - 0.5) * 3, 0.25, 0.14, 1, 0.75, 0.25, 9);
       if (sim.boosting) for (let i = 0; i < 2; i++) this.parts.emit(p.x - fx * 0.6 + (rnd() - 0.5) * 0.4, p.y + 0.3 + rnd() * 0.6, p.z - fz * 0.6 + (rnd() - 0.5) * 0.4, -fx * 4, rnd() * 1.5, -fz * 4, 0.3 + rnd() * 0.2, 0.14, 1, 0.55 + rnd() * 0.3, 0.12, 0);
       this.parts.update(dt);
+      this.speedFx(dt);
+    }
+
+    /* The edges of the screen darken and cool as the speed climbs, and more
+       under boost - tunnel vision is what speed actually looks like, and it
+       keeps the eye on the line. Off in menus and the title loop. */
+    speedFx(dt) {
+      const el = this.vig || (this.vig = document.getElementById('speedVig')); if (!el) return;
+      const sim = this.sim, on = this.mode === 'play' || this.mode === 'done';
+      const want = on ? G.clamp((sim.v - 20) / 18, 0, 1) * 0.55 + (sim.boosting ? 0.35 : 0) : 0;
+      this.vigA = G.damp(this.vigA || 0, want, 3, dt);
+      el.style.opacity = this.vigA.toFixed(3);
     }
 
     updateCamera(dt) {
       const sim = this.sim, run = this.run, cam = this.camera, mode = this.mode;
       const sp = G.clamp(sim.v / 34, 0, 1), air = sim.state === 'air';
-      this.camTh = G.damp(this.camTh, sim.th * 0.55, 3.5, dt);
+      /* Follow where the rider is GOING, not where the skis point, so in a
+         skid or a stop you see the skis swing across the line instead of the
+         whole world swinging with them. */
+      this.camTh = G.damp(this.camTh, (sim.tv != null ? sim.tv : sim.th) * 0.55, 3.5, dt);
       let dist = 7.4 + 3.0 * sp + (air ? 1.2 : 0), up = 2.9 + 1.0 * sp, orbit = 0, lookRider = 0;
       if (mode === 'intro') { const t = G.smooth(this.introT / this.introLen); orbit = (1 - t) * 2.5; dist = G.lerp(5.2, dist, t); lookRider = 1 - t; }
       else if (mode === 'done') { orbit = Math.min(2.5, this.doneT * 0.8); dist = 6.2; lookRider = Math.min(1, this.doneT); }
