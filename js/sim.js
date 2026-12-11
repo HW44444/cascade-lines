@@ -35,6 +35,8 @@
   const BAL_FALL = 0.62;                    // rad of lean across the rail past which you are off it
   const PRESS_FALL = 0.72;                  // rad of press past which the nose or tail drops
   const RAIL_SMASH = 9;                     // m/s into a rail that the legs cannot take
+  const IMPACT_G = 20;                      // g: landing-load scale (was 9.5 - a 5 m drop crashed)
+  const IMPACT_BLOWN = 50;                  // g: a landing no legs survive, whatever else went right
   G.BAL_FALL = BAL_FALL; G.PRESS_FALL = PRESS_FALL;   // shared with the HUD balance meter
   const KINK_LEN = 3;                       // m over which a kink bends (a park kink is rounded)
   const PIVOT = 1.9;                        // rad/s of flat-ski pivot, only when slow
@@ -720,18 +722,26 @@
          travel left to stop in. */
       const stroke = (0.45 + deep * 0.55) * (1 - 0.32 * (this.tuckA || 0)) * (this.grab ? 0.8 : 1);
       this.impactG = (vn * vn) / (2 * stroke * g);
-      const load = Math.max(0, yawErr / yawLim - 0.42) * 1.5
-        + Math.max(0, flipErr / flipLim - 0.42) * 1.6
-        + Math.max(0, rollErr / rollLim - 0.38) * 1.5
-        + Math.max(0, this.impactG / 9.5 - 0.42) * 1.5
-        + Math.max(0, this.air - 1.5) * 0.22;
+      /* Impact is scaled to what strong legs can take: the old 9.5 g scale
+         crashed a 5 m drop onto a 12 degree slope (11 g), which skiers ride
+         away from. At 20 g a landing starts to cost above ~8 g (a 4 m drop
+         there), goes sketchy near 7-8 m and ends the run around 10 m. */
+      const lYaw = Math.max(0, yawErr / yawLim - 0.42) * 1.5,
+        lFlip = Math.max(0, flipErr / flipLim - 0.42) * 1.6,
+        lRoll = Math.max(0, rollErr / rollLim - 0.38) * 1.5,
+        lHit = Math.max(0, this.impactG / IMPACT_G - 0.42) * 1.5;
+      const load = lYaw + lFlip + lRoll + lHit + Math.max(0, this.air - 1.5) * 0.22;
       if (!trivial) this.gmeter += load;
-      const blown = yawErr > yawLim * 1.5 || flipErr > flipLim * 1.5 || rollErr > rollLim * 1.6 || this.impactG > 26;
+      const blown = yawErr > yawLim * 1.5 || flipErr > flipLim * 1.5 || rollErr > rollLim * 1.6 || this.impactG > IMPACT_BLOWN;
       if (!this.ghost && !trivial && (this.gmeter >= 1 || blown)) {
         this.gmeter = 0;
-        this.crash(rollErr > rollLim * 0.9 ? 'Caught an edge'
-          : flipErr > flipLim * 0.8 ? 'Over-rotated'
-          : yawErr > yawLim * 0.8 ? 'Landed sideways' : 'Too much to absorb'); return;
+        /* Name the crash after what actually did it. The old fallback called
+           every meter overflow "Too much to absorb", so a sloppy spin onto a
+           soft landing blamed the impact. */
+        const worst = Math.max(lYaw, lFlip, lRoll, lHit);
+        this.crash(rollErr > rollLim * 1.6 || (lRoll > 0 && lRoll === worst) ? 'Caught an edge'
+          : flipErr > flipLim * 1.5 || (lFlip > 0 && lFlip === worst) ? 'Over-rotated'
+          : yawErr > yawLim * 1.5 || (lYaw > 0 && lYaw === worst) ? 'Landed sideways' : 'Too much to absorb'); return;
       }
       const sketchy = !trivial && (load > 0.12 || this.gmeter > 0.4);
       this.sw = Math.abs(Math.round(this.bodyYaw / PI)) % 2 === 1;

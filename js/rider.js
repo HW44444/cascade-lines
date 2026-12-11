@@ -378,7 +378,14 @@
          the same input washing out on ice leaves them upright, because the
          edge is not giving anything to lean on. A little of the input leads
          it, the way a rider commits before the ski bites. */
-      const leanT = st === 'grind' && sim.grind ? -sim.grind.bal : ground ? G.clamp(-Math.atan2(sim.aLat || 0, Math.max(4, sim.nAcc || 9.8)) - sim.steer * 0.08, -0.74, 0.74) : 0;   /* the rig rolls the skis with the body, so past the old limit they read as crossed */
+      let leanT = st === 'grind' && sim.grind ? -sim.grind.bal : ground ? G.clamp(-Math.atan2(sim.aLat || 0, Math.max(4, sim.nAcc || 9.8)) - sim.steer * 0.08, -0.74, 0.74) : 0;   /* the rig rolls the skis with the body, so past the old limit they read as crossed */
+      /* A hockey stop is all angulation. The edge stops the rider with the
+         force across the skis, so the balance answer says lean ~35 degrees into
+         the hill - but a skier gets that edge from knees and hips pushed in
+         while the upper body stays stacked over the downhill ski. Taking the
+         whole lean as inclination read from the chase camera as a rider
+         falling back into the slope. */
+      if (braking) leanT *= 0.55;
       this.leanV += ((leanT - this.lean) * 150 - this.leanV * 23) * dt;
       this.lean += this.leanV * dt;
       this.hipLat = G.damp(this.hipLat, ground ? -sim.steer * 0.1 * (0.4 + spd) : 0, 7, dt);
@@ -386,7 +393,7 @@
          keeps the shoulders near level and gets the edge from the hips and
          knees; at speed in a long turn the whole body inclines. So the share of
          the lean the upper body takes back out falls with speed. */
-      const comp = ground ? 0.88 - 0.28 * spd : st === 'grind' ? 0.6 : 0.5;
+      const comp = braking ? 0.95 : ground ? 0.88 - 0.28 * spd : st === 'grind' ? 0.6 : 0.5;
       /* Counter-rotation. The legs turn under a quiet upper body that keeps
          facing down the hill - the fall line, eased toward where the rider is
          actually going - so through a turn the chest is turned to the outside
@@ -403,8 +410,10 @@
              slalom racer is - it reads from behind as a skier with their arms
              pointing off the side of the run, and in ordinary skiing the
              separation is a fraction of that. */
-          /* in a hockey stop the chest ends square down the hill */
-          const face = braking ? G.wrapPi(fl) * 0.6 + tvv * 0.4 : G.wrapPi(fl) * 0.3 + tvv * 0.7, lim = braking ? 1.25 : 0.35;
+          /* In a hockey stop the chest turns toward the fall line, but only
+             about 50 degrees: at the old 72 the arms read from the chase
+             camera as reaching off the side of the run. */
+          const face = braking ? G.wrapPi(fl) * 0.5 + tvv * 0.5 : G.wrapPi(fl) * 0.3 + tvv * 0.7, lim = braking ? 0.9 : 0.35;
           counterT = -G.clamp(G.wrapPi(face - sim.th) * (braking ? 0.95 : 0.6), -lim, lim);
         }
       }
@@ -427,7 +436,7 @@
       /* The skis are really across the travel in a stop now (sim.th), so the
          body no longer fakes it with a twist of its own. */
       this.brakeYaw = G.damp(this.brakeYaw, 0, 9, dt);
-      this.pitchBack = G.damp(this.pitchBack, braking ? 0.22 : 0, 8, dt);
+      this.pitchBack = G.damp(this.pitchBack, braking ? 0.06 : 0, 8, dt);
       this.tilt.rotation.set(0, 0, this.lean);
       this.tilt.position.x = this.hipLat;
 
@@ -633,12 +642,15 @@
         (i ? S.ankR : S.ankL).copy(end);
       }
       const hl = this.handTarget(tgt.L, tgt.body, pelYaw, hipY, _t1), hr = this.handTarget(tgt.R, tgt.body, pelYaw, hipY, _t2);
-      if (ground && !board && Math.abs(this.lean) > 0.05) {
+      if (ground && !board && !braking && Math.abs(this.lean) > 0.05) {
         /* Keep the inside hand up and forward. Dropping it drops the inside
            shoulder and the skier falls in; every coach says it. */
         const h = this.lean > 0 ? hl : hr, a = Math.min(1, Math.abs(this.lean) / 0.6);
         h.z -= 0.1 * a; h.y += 0.05 * a;
       }
+      /* That cue is for a carve. In a stop the uphill hand is not an inside
+         hand to keep up; lifting it on top of the chest twist threw that arm
+         up and out to the side. */
       if (gear === 'ski' && this.plant > 0 && ground) {
         const h = this.plantSide > 0 ? hr : hl;
         h.z -= this.plant * 0.09; h.y -= this.plant * 0.04; h.x += this.plantSide * this.plant * 0.04;
