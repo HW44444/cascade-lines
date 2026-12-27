@@ -439,7 +439,12 @@
          body no longer fakes it with a twist of its own. */
       this.brakeYaw = G.damp(this.brakeYaw, 0, 9, dt);
       this.pitchBack = G.damp(this.pitchBack, braking ? 0.06 : 0, 8, dt);
-      this.tilt.rotation.set(0, 0, this.lean);
+      /* Off balance: the trunk goes where the weight has gone and the arms come
+         up and out to fetch it back. Followed, not copied, so a shove reads as
+         a body being thrown and not a value changing. */
+      this.offF = G.damp(this.offF || 0, ground ? sim.com || 0 : 0, 11, dt); this.offS = G.damp(this.offS || 0, ground ? sim.tip || 0 : 0, 11, dt);
+      this.flail = G.damp(this.flail || 0, ground ? G.smooth(G.clamp((Math.hypot(this.offF, this.offS) - 0.14) / 0.45, 0, 1)) : 0, 9, dt);
+      this.tilt.rotation.set(0, 0, G.clamp(this.lean - this.offS * 0.55, -0.95, 0.95));
       this.tilt.position.x = this.hipLat;
 
       if (st === 'crash') {
@@ -559,7 +564,7 @@
 
       /* pelvis, torso, head */
       const pelYaw = board ? -PI / 2 : 0;
-      this.pelvis.position.set(0, hipY, pose.hipZ);
+      this.pelvis.position.set(0, hipY - Math.abs(this.offF) * 0.12, pose.hipZ - this.offF * 0.42);   /* -z is forward */
       /* Separation: the hips come round part of the way the chest does, and
          the waist takes the rest. */
       const hipShare = ground && !board ? 0.35 : 0;
@@ -586,7 +591,7 @@
         this.sinkV *= Math.exp(-4.1 * h2);
         this.sink += this.sinkV * h2;
       }
-      this.torso.rotation.set(pose.tPitch, pose.tYaw + (ground ? this.counter * (1 - hipShare) : 0) + this.twist + (ground ? this.lag : 0),
+      this.torso.rotation.set(pose.tPitch - this.offF * 0.75, pose.tYaw + (ground ? this.counter * (1 - hipShare) : 0) + this.twist + (ground ? this.lag : 0),
         pose.tRoll - this.lean * comp, 'YXZ');
       /* Eyes level and looking ahead: the neck takes out the pitch and roll
          the trunk did not, so the horizon stays flat. */
@@ -676,6 +681,10 @@
         _mA.multiply(_mB).invert();
         _mB.copy(this.pelvis.matrix).multiply(this.torso.matrix).multiply(_mA);
         hl.applyMatrix4(_mB); hr.applyMatrix4(_mB);
+        if (this.flail > 0.01) {
+          const f = this.flail, up = this.offS * 0.5;   /* the arm on the high side reaches further */
+          hl.x -= 0.2 * f; hr.x += 0.2 * f; hl.y += f * (0.2 + up); hr.y += f * (0.2 - up);
+        }
       }
       /* Followed on a critically damped spring rather than an exponential
          chase: a jump in the target then starts the hand moving smoothly

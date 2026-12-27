@@ -37,6 +37,17 @@
   const RAIL_SMASH = 9;                     // m/s into a rail that the legs cannot take
   const IMPACT_G = 20;                      // g: landing-load scale (was 9.5 - a 5 m drop crashed)
   const IMPACT_BLOWN = 50;                  // g: a landing no legs survive, whatever else went right
+  /* ---- staying on your feet --------------------------------------------
+     On the snow the rider is an inverted pendulum both ways: over the front or
+     the back of the skis, and across them. The legs can only push back as hard
+     as the snow pushes up, times how far the pressure can move under the feet
+     - so a light rider over a crest has nothing to recover with, and there is
+     a lean past which no legs bring you back. HELP is balance help, on unless
+     turned off: longer reach, quicker feet, softer shoves. */
+  const HELP = { on: { reach: 0.62, slope: 0.2, edge: 12, shove: 0.65, hit: 0.55 }, off: { reach: 0.44, slope: 0.05, edge: 10, shove: 1, hit: 1 } };
+  const COM_FALL = 0.85;                    // rad off balance past which you are down
+  const COM_STICK = 0.22;                   // g the arms and hips add when you steer the right way out of it
+  G.COM_FALL = COM_FALL; G.HELP = HELP;   // HELP is out here for test/balance.js to sweep
   G.BAL_FALL = BAL_FALL; G.PRESS_FALL = PRESS_FALL;   // shared with the HUD balance meter
   const KINK_LEN = 3;                       // m over which a kink bends (a park kink is rounded)
   const PIVOT = 1.9;                        // rad/s of flat-ski pivot, only when slow
@@ -138,6 +149,7 @@
     constructor(run, gear, opts) {
       this.run = run; this.gear = gear || 'ski'; this.ghost = !!(opts && opts.ghost); this.events = [];
       this.safety = !this.ghost && !(G.Save && G.Save.data.safety === false);   /* trick safety, on unless turned off */
+      this.help = !(G.Save && G.Save.data.balance === false);   /* balance help, on unless turned off */
       this.eff = this.ghost || !G.gearEff ? { speed: 0, grip: 0 } : G.gearEff();   /* par times are ridden on rentals */
       this.sidecut = SIDECUT[gear] || SIDECUT.ski;
       this.snow = snowFor((run && run.def) || {}, this.ghost);
@@ -175,11 +187,55 @@
       this.chain = { pts: 0, n: 0, timer: 0, last: '' };
       this.finished = false; this.finishTime = 0; this.maxV = 0; this.airTotal = 0; this.tricks = 0; this.crashes = 0; this.bestChain = 0; this.bestTrick = null;
       this.steer = 0; this.braking = false; this.tuck = false; this.slope = 0; this.gns = 0; this.gnx = 0; this.takeSw = false; this.clear = 0; this.landT = 9; this.landHard = 0;
+      this.steady();
       this.sink = 0; this.pw = 0; this.penalty = 0; this.gateI = 0; this.gatesHit = 0; this.gatesMissed = 0; this.gateStreak = 0; this.bestStreak = 0;
       this.gates = this.run.gates || [];
       if (!this.ghost) for (const o of r.orbs) o.taken = false;
     }
     go() { if (this.state === 'ready') { this.state = 'ground'; this.v = 7.5; } }
+    /* Upright, and with nothing remembered from before to be thrown by. */
+    steady() { this.com = 0; this.comV = 0; this.tip = 0; this.tipV = 0; this.balA = null; this.balP = null; this.pushS = null; }
+
+    /* ---- balance on the snow ----------------------------------------------
+       com is how far the rider is ahead of (+) or behind (-) the point where
+       they would stand still over their feet, tip the same to the right (+) or
+       left. Balanced means square to the snow and leaned against the turn, so
+       it is not being on a slope or in a carve that tips you: it is those
+       changing faster than you can move. The snow drops away and you are in
+       the back seat; the skis hit something slow and you go over the front;
+       the edge lets go in mid-carve and you fall to the inside.
+       push is what the skis themselves are gaining or losing, air left out
+       because the wind acts on the body and not on the feet.
+       Ghosts do not come here: par is a rider who never loses their balance. */
+    balance(dt, ix, iy, push) {
+      const H = this.help ? HELP.on : HELP.off, n = this.nAcc;
+      const A = Math.atan(this.slope), P = Math.atan2(this.aLat || 0, Math.max(4, n));
+      if (this.balA == null) { this.balA = A; this.balP = P; this.pushS = push; }
+      /* only what outruns the rider counts */
+      const past = (d, rate) => d - G.clamp(d, -rate * dt, rate * dt);
+      this.com += past(A - this.balA, H.slope) * H.shove;
+      this.tip -= past(P - this.balP, H.edge) * H.shove;
+      this.balA = A; this.balP = P;
+      this.pushS = G.damp(this.pushS, push, 3.5, dt);      /* a steady push is soon leaned into */
+      /* tips buried by leaning too far forward in deep snow pull you further */
+      const dive = this.pw * Math.max(0, this.com - 0.15) * 9;
+      /* legs still folded from a landing have less to give */
+      const legs = H.reach * (1 - 0.45 * this.landHard * Math.max(0, 1 - this.landT / 0.6));
+      const hold = (a, v) => G.clamp(3 * n * a + 7 * v, -legs * n, legs * n);
+      /* Leaning out of it: up when sat back, down when pitched forward, and
+         steering toward the side you are falling to, which is how a bicycle
+         stays up too. The wrong way does not make it worse, only no better. */
+      const saveF = -iy * this.com < 0 ? -iy * COM_STICK * g : 0, saveS = ix * this.tip > 0 ? -ix * COM_STICK * g : 0;
+      this.comV += (n * Math.sin(this.com) - hold(this.com, this.comV) + saveF + dive - (push - this.pushS) * H.shove) * dt;
+      this.tipV += (n * Math.sin(this.tip) - hold(this.tip, this.tipV) + saveS) * dt;
+      this.com += this.comV * dt; this.tip += this.tipV * dt;
+      if (this.v < 4 || this.finished || this.inv > 0) {   /* slow enough to just put a foot down */
+        this.com = G.clamp(this.com, -0.4, 0.4); this.tip = G.clamp(this.tip, -0.4, 0.4); return;
+      }
+      if (Math.abs(this.com) > COM_FALL) this.crash(this.com < 0 ? 'Too far back' : this.pw > 0.3 ? 'Tips dived' : 'Over the front');
+      else if (Math.abs(this.tip) > COM_FALL) this.crash(this.tip * (this.aLat || 0) > 0 ? 'Fell to the inside' : 'Caught an edge');
+    }
+
     chainMult() { return G.Trick.chainMult(this); }
 
     step(dt, inp) {
@@ -264,7 +320,9 @@
          puts you whether you meant to go there or not. */
       const foreWant = G.clamp(-iy, 0, 1) * 0.55 - G.clamp(iy, 0, 1) * 0.5 - G.clamp(-m * 1.1, 0, 0.5);
       this.fore = G.damp(this.fore, foreWant, 4, dt);
-      const back = Math.max(0, -this.fore);
+      /* where the rider meant to stand, and where they have ended up */
+      const back = Math.max(0, -this.fore) + Math.max(0, -this.com) * 0.9;
+      const offF = Math.abs(this.com), over = Math.max(0, this.com), offS = Math.min(1, Math.abs(this.tip) / 0.6);
 
       /* Spinning on the snow: the pressed end is a pivot and the snow's
          friction is the brake on it, so a butter comes round easily when slow
@@ -291,6 +349,11 @@
       let Rc = Math.max(2.2, this.sidecut * Math.cos(edge));
       /* one pass of decamber: the arc tightens under its own load */
       Rc = Math.max(2.2, Rc / (1 + DECAMBER * Math.min(4, (this.v * this.v) / Rc / g)));
+      /* The front of the ski is what starts a turn. Weight behind the boots and
+         it only skims, so the arc opens out; the feet are ahead of you and
+         there is no pivoting them either. */
+      const seat = G.clamp(-this.com / 0.6, 0, 1);
+      Rc *= 1 + 0.8 * seat;
       /* A flat ski has almost nothing to hold a sideways push with; it takes a
          few degrees of edge before the steel bites, and after that more edge
          changes the arc rather than the hold. So with no input a rider on a
@@ -309,6 +372,8 @@
       const grip = EDGE_MU * (1 + this.eff.grip) * this.snow.grip * hold
                  * (1 - pwGrip(run.powAt(s))) * (1 - 0.32 * back) * (this.sw ? 0.84 : 1)
                  * (this.slip > 0 ? 0.25 : 1) * heel
+                 * (1 - 0.3 * offS)                        /* weight on the wrong ski */
+                 * (1 - 0.35 * Math.min(1, over / 0.6))    /* tails light: they wash out */
                  * (1 - 0.55 * bAmt)                       /* half a ski on the snow */
                  * (1 - 0.22 * Math.max(0, this.swLand || 0) / 0.7);   /* just came down backwards */
       if (this.swLand > 0) this.swLand -= dt;
@@ -348,9 +413,9 @@
         this.brakeSide = 0;
         omega = Math.abs(this.steer) < 0.02 ? 0 : (dir * this.v * Math.cos(beta)) / Rc;
         /* slow enough and nobody carves - they pivot the skis across and push */
-        omega += dir * Math.abs(this.steer) * this.pivot * Math.max(0, 1 - this.v / 9);
+        omega += dir * Math.abs(this.steer) * this.pivot * (1 - 0.6 * seat) * Math.max(0, 1 - this.v / 9);
         omega *= tuck ? 0.72 : 1;
-        omega -= (VANE * this.v + 0.8) * beta;
+        omega -= (VANE * this.v + 0.8) * (1 - 0.5 * Math.min(1, over / 0.6)) * beta;   /* it is the tails that keep a ski straight */
       }
       this.th += omega * dt; this.omegaG = omega;
 
@@ -422,6 +487,10 @@
          + 0.0004 * (1 - this.eff.grip * 1.6) * Math.abs(this.steer) * this.v * this.v;
       /* poling and skating: a push at low speed so mellow pitches still get moving */
       if (!braking && !this.finished && this.v < 15) a += (tuck ? 3.4 : 2.0) * (1 - this.v / 15);
+      if (!this.ghost) {
+        this.balance(dt, buttering ? 0 : ix, pressing ? 0 : iy, a + drag);
+        if (this.state === 'crash') return;
+      }
       this.v += a * dt; if (this.v < 0) this.v = 0;
       if (!braking && !this.finished && this.v < 2.4) this.v = Math.min(2.4, this.v + 3.5 * dt);
 
@@ -473,7 +542,8 @@
           ? G.clamp((mB - mBack) * this.v * 0.3, -1.6, 1.6) : 0;
         const yawCarry = this.omegaG || 0;
         this.charging = false; this.charge = 0; this.toAir();
-        this.flipV = lipKick + (this.popPitch || 0); this.popPitch = 0;
+        /* leave the lip sat back and you rotate backwards off it */
+        this.flipV = lipKick + (this.popPitch || 0) - this.com * 1.5; this.popPitch = 0;
         /* and whatever the skis were turning at comes off the lip with them */
         this.thSpin = yawCarry * 0.5;
       }
@@ -536,6 +606,7 @@
       const run = this.run;
       this.air += dt; this.airTotal += dt;
       this.sink = G.damp(this.sink, 0, 9, dt);
+      this.com = G.damp(this.com, 0, 2.5, dt); this.tip = G.damp(this.tip, 0, 2.5, dt); this.comV = this.tipV = 0;
       const prevS = this.s, prevX = this.x;
       this.vy -= g * dt; this.y += this.vy * dt;
       /* Same air, same rider. A tucked grab is slipperier than a spread eagle,
@@ -744,6 +815,17 @@
           : yawErr > yawLim * 1.5 || (lYaw > 0 && lYaw === worst) ? 'Landed sideways' : 'Too much to absorb'); return;
       }
       const sketchy = !trivial && (load > 0.12 || this.gmeter > 0.4);
+      /* You land the way you were lying, still turning at whatever you were
+         turning at. Short on a backflip is weight behind the skis, a rolled
+         body is over to one side, and skis across the travel stop under you
+         while the rest of you carries on. The meter above says whether it was
+         survivable; this is having to actually survive it. */
+      if (!this.ghost && !trivial) {
+        const hit = (this.help ? HELP.on : HELP.off).hit, across = Math.sin(yawRes + G.wrapPi(this.th - this.tv));
+        this.com = G.clamp(this.com - G.wrapPi(this.flip) * 0.8 * hit, -0.7, 0.7); this.comV = -G.clamp(this.flipV, -3, 3) * 0.35 * hit;
+        this.tip = G.clamp(this.tip - this.roll * 0.6 * hit, -0.7, 0.7); this.tipV = -across * Math.min(3.2, this.v * 0.2) * hit;
+      }
+      this.balA = null;
       this.sw = Math.abs(Math.round(this.bodyYaw / PI)) % 2 === 1;
       if (this.sw && !this.takeSw && !trivial) this.swLand = 0.7;
       this.bodyYaw = this.sw ? PI : 0;
@@ -818,7 +900,7 @@
                     + (onDeg >= 270 ? 0.5 : onDeg >= 180 ? 0.25 : 0) * (this.rndSign());
         this.grind = { r, t: 0, pts: 0, onDeg, slideT: 0, pressT: 0, alignedT: 0, press: 0, lastPress: 1,
           bal: bal0, balV: balV0, off, pitch: 0, pitchV: 0, yawV: this.state === 'air' ? this.spinV * 0.35 : 0, mPrev: rm };
-        this.v = Math.max(3, vAlong * (1 - knock));
+        this.v = Math.max(3, vAlong * (1 - knock)); this.steady();
         this.rail = r; this.state = 'grind'; this.y = top; this.flip = 0; this.flipV = 0; this.spinV = 0; this.grab = 0; this.charging = false; this.charge = 0;
         this.emit('grindStart', { metal: r.type !== 'box' }); return true;
       }
@@ -994,6 +1076,7 @@
       const run = this.run, hwS = run.hwAt(this.s);
       let x = G.clamp(this.x, -hwS * 0.55, hwS * 0.55);
       if (run.secAt(this.s).trees === 'glade') x = run.lineX(this.s);
+      this.steady();
       this.x = x; this.th = 0; this.tv = 0; this.v = 7; this.brakeSide = 0; this.thSpin = 0; this.bSpinning = false; this.bPress = 0; this.y = run.height(this.s, x); this.vy = 0;
       this.state = 'ground'; this.bodyYaw = 0; this.sw = false; this.flip = 0; this.spin = 0; this.inv = 1.8;
       this.emit('respawn');

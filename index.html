@@ -332,7 +332,7 @@ table.res .new{color:var(--signal);font-size:11px;letter-spacing:.1em;text-trans
 }
 @media (max-width:460px){ .tickets{grid-template-columns:1fr} }
 @media (prefers-reduced-motion:reduce){ .trick,#count.tick,.bigstars .star.on,#hudScore.bump{animation-duration:.01s} .ticket{transition:none} }
-/* rail balance: lean across (horizontal) and press (vertical), shown only on a rail */
+/* balance: across (horizontal) and fore/aft (vertical), on a rail or when about to fall on the snow */
 #balMeter { position: fixed; left: 50%; bottom: 23%; transform: translateX(-50%); width: 168px; height: 52px; pointer-events: none; z-index: 3; opacity: 0; transition: opacity .18s; }
 #balMeter.on { opacity: 1; }
 #balMeter .bt { position: absolute; left: 0; right: 0; top: 22px; height: 8px; border-radius: 4px;
@@ -491,7 +491,7 @@ table.res .new{color:var(--signal);font-size:11px;letter-spacing:.1em;text-trans
   <div class="card">
     <h2>Paused</h2><p class="sub" id="pauseSub"></p>
     <div class="row"><button class="btn" id="pResume">Resume</button><button class="btn paper small" id="pRestart">Restart run</button><button class="btn paper small" id="pMap">Trail map</button></div>
-    <div class="toggles"><button id="pSound"></button><button id="pUnits"></button><button id="pQuality"></button><button id="pSafety"></button></div>
+    <div class="toggles"><button id="pSound"></button><button id="pUnits"></button><button id="pQuality"></button><button id="pSafety"></button><button id="pBalance"></button></div>
     <div class="conds pconds" id="pConds"></div>
     <table class="ctl">
       <tr><th>Steer · spin in the air</th><td><kbd>←</kbd><kbd>→</kbd> or <kbd>A</kbd><kbd>D</kbd></td></tr>

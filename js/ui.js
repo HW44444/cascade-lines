@@ -243,7 +243,7 @@
     $('btnSound').addEventListener('click', UI.toggleSound); $('pSound').addEventListener('click', UI.toggleSound);
     $('btnUnits').addEventListener('click', UI.toggleUnits); $('pUnits').addEventListener('click', UI.toggleUnits);
     $('btnQuality').addEventListener('click', UI.cycleQuality); $('pQuality').addEventListener('click', UI.cycleQuality);
-    $('pSafety').addEventListener('click', UI.toggleSafety);
+    $('pSafety').addEventListener('click', UI.toggleSafety); $('pBalance').addEventListener('click', UI.toggleBalance);
     document.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { G.Audio.click(); UI.show(b.dataset.nav); }));
     $('partyWrap').addEventListener('click', (e) => {
       const N = G.Net, id = e.target.id;
@@ -317,12 +317,17 @@
     document.querySelectorAll('[data-look]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.look === d.look)));
     const snd = 'Sound ' + (d.sound ? 'on' : 'off'), un = 'Speed in ' + (d.units === 'kmh' ? 'km/h' : 'mph'), q = 'Graphics: ' + d.quality;
     $('btnSound').textContent = snd; $('pSound').textContent = snd; $('btnUnits').textContent = un; $('pUnits').textContent = un; $('btnQuality').textContent = q; $('pQuality').textContent = q;
+    $('pBalance').textContent = 'Balance help ' + (d.balance === false ? 'off' : 'on');
     $('pSafety').textContent = 'Trick safety ' + (d.safety === false ? 'off' : 'on');
     const gn = G.GRABS[d.gear]; $('grabHelp').textContent = `Grab (${gn[1]}, ${gn[2]}, ${gn[3]}, ${gn[4]})`;
   };
   UI.toggleSafety = function () {
     Save.data.safety = Save.data.safety === false; Save.write(); UI.syncTitle();
     if (UI.game && UI.game.sim) UI.game.sim.safety = Save.data.safety !== false && !UI.game.sim.ghost;
+  };
+  UI.toggleBalance = function () {
+    Save.data.balance = Save.data.balance === false; Save.write(); UI.syncTitle();
+    if (UI.game && UI.game.sim) UI.game.sim.help = Save.data.balance !== false;
   };
   UI.toggleSound = function () { Save.data.sound = !Save.data.sound; Save.write(); G.Audio.setOn(Save.data.sound); UI.syncTitle(); };
   UI.toggleUnits = function () { Save.data.units = Save.data.units === 'kmh' ? 'mph' : 'kmh'; Save.write(); UI.syncTitle(); };

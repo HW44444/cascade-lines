@@ -132,6 +132,26 @@ bend the line; tucked or grabbed landings have a shorter leg stroke.
 `v` is **horizontal** speed. Drag uses the along-slope airspeed `v·secM` and
 only its horizontal share slows `v`; friction likewise.
 
+### Balance on the snow (`Sim.balance`, `HELP`)
+
+`com` is how far the rider is ahead of (+) or behind (-) their balance point,
+`tip` the same to the right (+) or left. Both are inverted pendulums measured
+from *balanced*, i.e. square to the snow and leaned against the turn, so slopes
+and carves do not tip you: changes faster than you can follow do.
+
+| Piece | How it works |
+|---|---|
+| What throws you | Slope changing faster than `HELP.slope`, turn force changing faster than `HELP.edge`, the skis suddenly slowing or surging, the attitude you land in |
+| Legs | PD, capped at `reach` × normal load. So nothing to recover with when light over a crest, and less while still folded from a landing |
+| Saving it | Up when sat back, down when pitched forward, steer toward the side you are falling to (`COM_STICK`) |
+| Sat back | Arc opens up to 1.8×, less pivot, less grip |
+| Too far forward | Tails wash out; in deep snow the tips dive and pull you further |
+| Down | Past `COM_FALL`: "Too far back", "Over the front", "Tips dived", "Caught an edge", "Fell to the inside" |
+
+`Save.data.balance` (pause menu, "Balance help") picks `HELP.on` or `HELP.off`.
+**Ghosts skip it entirely**, so par and stars do not move. The HUD balance
+meter shows on snow only past 0.2 rad.
+
 ### Normal load drives everything
 
 `this.nAcc` is the acceleration pressing into the snow, and friction, grip and
@@ -323,6 +343,8 @@ cd test
 npm i playwright && npx playwright install chromium   # once
 node shot.js ./bench.js     # every run, autopilot: times, speeds, skid, g-load
 node shot.js ./goals.js     # par times, star goals, frame cost
+node shot.js ./balance.js   # falls per km by rider type, balance help on and off
+node real.js                # the sim against published skiing figures (no browser)
 ```
 
 If cdnjs is blocked (cloud sandboxes), `npm i three@0.128.0` somewhere and set
@@ -425,4 +447,7 @@ These cost hours each. Every one looked like a different bug than it was.
 - Gear-effect strength (`G.gearEff`) never properly balanced against the new
   physics — `eff.grip` now multiplies edge grip directly, so it's stronger than it
   was.
+- Light steering bites too early: 11% stick already carves a 17.6 m turn at
+  41 km/h (`real.js`), because yaw is full `v/R` as soon as the ski is off flat.
+- `BODY_MU` 0.5 is just above the 0.19-0.48 measured for ski clothing on snow.
 - Night lighting only makes sense on mountains that really light runs.

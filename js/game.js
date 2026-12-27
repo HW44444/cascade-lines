@@ -127,7 +127,7 @@
       this.resort = resort; this.def = def;
       const gear = G.Save.data.gear, run = (this.run = G.getRun(resort, def));
       this.world = new G.World(run, this.renderer, this.quality);
-      this.sim = new G.Sim(run, gear);
+      this.sim = new G.Sim(run, gear); if (mode === 'attract') this.sim.help = true;
       this.rider = new G.Rider(gear, G.kitLook());
       this.world.scene.add(this.rider.root);
       this.parts = new G.Particles(this.world.scene, 1400);
@@ -424,10 +424,13 @@
          of falling off, so the rider can see what the legs are fighting */
       const bm = this.balEl || (this.balEl = { w: $('balMeter'), b: $('balNeedle'), p: $('pressNeedle') });
       if (bm.w) {
-        const on = sim.state === 'grind' && !!sim.grind;
+        /* on the snow it only shows once there is something to save */
+        const off = sim.state === 'ground' ? Math.max(Math.abs(sim.com), Math.abs(sim.tip)) : 0, was = this.balSnow;
+        this.balSnow = off > (was ? 0.1 : 0.2) && sim.v > 4;
+        const on = (sim.state === 'grind' && !!sim.grind) || this.balSnow;
         if (on !== this.balOn) { bm.w.classList.toggle('on', on); this.balOn = on; }
         if (on) {
-          const bx = G.clamp(sim.grind.bal / G.BAL_FALL, -1, 1), py = G.clamp(sim.grind.pitch / G.PRESS_FALL, -1, 1);
+          const gr = sim.grind, bx = G.clamp(gr ? gr.bal / G.BAL_FALL : sim.tip / G.COM_FALL, -1, 1), py = G.clamp(gr ? gr.pitch / G.PRESS_FALL : -sim.com / G.COM_FALL, -1, 1);
           bm.b.style.transform = `translateX(${(bx * 79).toFixed(1)}px)`;
           bm.p.style.transform = `translateY(${(py * 21).toFixed(1)}px)`;
         }
