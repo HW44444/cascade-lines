@@ -327,7 +327,7 @@
   UI.toggleSound = function () { Save.data.sound = !Save.data.sound; Save.write(); G.Audio.setOn(Save.data.sound); UI.syncTitle(); };
   UI.toggleUnits = function () { Save.data.units = Save.data.units === 'kmh' ? 'mph' : 'kmh'; Save.write(); UI.syncTitle(); };
   UI.cycleQuality = function () {
-    const o = ['auto', 'high', 'low']; Save.data.quality = o[(o.indexOf(Save.data.quality) + 1) % 3]; Save.write(); UI.syncTitle();
+    const o = ['auto', 'ultra', 'high', 'low']; Save.data.quality = o[(o.indexOf(Save.data.quality) + 1) % 4]; Save.write(); UI.syncTitle();
     const g = UI.game; g.applyQuality(); g.resize();
     if (g.world) { const m = g.mode, keep = g.mode === 'attract'; g.load(g.resort, g.def, keep ? 'attract' : 'play'); if (m === 'paused') UI.hideOverlays(); }
   };

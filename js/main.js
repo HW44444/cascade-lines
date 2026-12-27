@@ -21,7 +21,12 @@
     /* the trail-sign textures use the display face, so give it a moment to arrive */
     const ready = document.fonts && document.fonts.load ? document.fonts.load('800 92px "Big Shoulders Display"') : Promise.resolve();
     let done = false; const go = () => { if (!done) { done = true; start(seed); } };
-    ready.then(go, go); setTimeout(go, 1500);
+    const font = new Promise((ok) => { ready.then(ok, ok); setTimeout(ok, 1500); });
+    /* The scanned textures are wanted before the first world is built. If they
+       are slow the game starts on the plain models, and the next run loaded
+       after they land picks them up. */
+    const scans = new Promise((ok) => { if (!G.loadScans) return ok(); G.loadScans().then(ok, ok); setTimeout(ok, 6000); });
+    Promise.all([font, scans]).then(go, go);
   }
   const hot = window.claude && window.claude.hot;
   if (hot && hot.snapshot) hot.snapshot(() => G.Save.data);

@@ -68,15 +68,21 @@
     applyQuality() {
       const pref = G.Save.data.quality || 'auto';
       const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-      this.quality = pref === 'auto' ? (coarse || this.autoLow ? 'low' : 'high') : pref;
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality === 'high' ? 1.75 : 1.1));
-      this.renderer.shadowMap.enabled = this.quality === 'high';
+      /* ultra: everything. high: scanned models, cascaded shadows, parallax and
+         puddles, but no screen passes. low: the plain game. Auto starts at the
+         top and steps down if the title loop cannot keep up. */
+      this.quality = pref === 'auto' ? (coarse || this.autoStep >= 2 ? 'low' : this.autoStep === 1 ? 'high' : 'ultra') : pref;
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, { ultra: 1.5, high: 1.75, low: 1.1 }[this.quality] || 1.1));
+      this.renderer.shadowMap.enabled = this.quality !== 'low';
+      if (this.quality === 'ultra' && !this.post && G.Post) this.post = new G.Post(this.renderer);
+      if (this.quality !== 'ultra' && this.post && this.post.ok) this.post.free();
       this.renderer.shadowMap.type = T.PCFSoftShadowMap;
     }
     resize() {
       const w = this.canvas.clientWidth || window.innerWidth, h = this.canvas.clientHeight || window.innerHeight;
       this.renderer.setSize(w, h, false);
       this.camera.aspect = w / Math.max(1, h); this.camera.updateProjectionMatrix();
+      if (this.post && this.quality === 'ultra') this.post.resize();
       if (this.parts) this.parts.mat.uniforms.uScale.value = h * this.renderer.getPixelRatio() * 0.9;
     }
 
@@ -108,6 +114,7 @@
     unload() {
       document.body.classList.remove('ko');
       if (this.world) { this.world.dispose(); this.world = null; }
+      if (this.post) this.post.smoke.l.length = 0;
       if (this.rider) { this.rider.dispose(); this.rider = null; }
       if (this.parts) { this.parts.dispose(); this.parts = null; }
       if (this.tracks) { this.tracks.dispose(); this.tracks = null; }
@@ -499,11 +506,13 @@
       let dt = (now - this.last) / 1000; this.last = now;
       if (!(dt > 0)) dt = 0.016; if (dt > 0.05) dt = 0.05;
       if (!this.world || this.mode === 'idle') return;
-      if (this.mode === 'paused') { this.renderer.render(this.world.scene, this.camera); return; }
+      if (this.mode === 'paused') { this.draw(0); return; }
       this.time += dt;
-      if (this.mode === 'attract' && this.quality === 'high' && !this.autoLow && (G.Save.data.quality || 'auto') === 'auto') {
-        this.fpsN = (this.fpsN || 0) + 1; this.fpsT = (this.fpsT || 0) + dt;
-        if (this.fpsN === 150) { if (this.fpsT / 150 > 0.034) { this.autoLow = true; this.applyQuality(); this.resize(); this.load(this.resort, this.def, 'attract'); return; } this.fpsN = 0; this.fpsT = 0; }
+      if (this.mode === 'attract' && this.quality !== 'low' && (G.Save.data.quality || 'auto') === 'auto') {
+        /* the first frames compile shaders; they say nothing about the machine */
+        if (this.fpsN == null) this.fpsN = -30;
+        this.fpsN++; if (this.fpsN > 0) this.fpsT = (this.fpsT || 0) + dt;
+        if (this.fpsN === 150) { if (this.fpsT / 150 > (this.quality === 'ultra' ? 0.024 : 0.034)) { this.autoStep = this.quality === 'ultra' ? 1 : 2; this.fpsN = 0; this.fpsT = 0; this.applyQuality(); this.resize(); this.load(this.resort, this.def, 'attract'); return; } this.fpsN = 0; this.fpsT = 0; }
       }
       const sim = this.sim, inp = this.inp;
       if (this.mode === 'attract') G.autoInput(sim, 'attract', inp); else this.readInput();
@@ -532,7 +541,19 @@
         this.updateHud(); this.drawMini(dt);
         A.frame(sim.state === 'crash' ? 0 : sim.v, sim.state === 'ground' ? Math.abs(sim.steer) * G.clamp(sim.v / 18, 0, 1) + (sim.braking ? 0.8 : 0) : 0, sim.state === 'grind', sim.boosting, sim.state === 'air');
       } else if (sim.finished) { this.attractEnd += dt; if (this.attractEnd > 2.5) { sim.reset(); sim.go(); sim.s = 62; sim.v = 13; this.world.resetOrbs(); this.tracks.reset(); this.camSnap = true; this.attractEnd = 0; } }
-      this.renderer.render(this.world.scene, this.camera);
+      this.draw(dt);
+    }
+    /* Ultra goes through the screen passes; everything else straight out. */
+    draw(dt) {
+      const w = this.world;
+      for (const f of w.fires || []) f.face(this.camera);
+      if (this.quality !== 'ultra' || !this.post || !this.post.ok || !w.cas) { this.renderer.render(w.scene, this.camera); return; }
+      const mv = [{ obj: this.rider.root, id: 1 }];
+      for (const k of Object.keys(this.ghosts || {})) mv.push({ obj: this.ghosts[k].root, id: 0.5 });
+      if (w.liftAnim) for (const o of [w.liftAnim.chairs, w.chairFolk]) mv.push({ obj: o, id: 0.5, step: 3.2 * dt });
+      const heats = (w.fires || []).map((f) => f.heat);
+      if (this.jet && this.jet.visible) heats.unshift(this.jetHeat);
+      this.post.render(w, this.camera, dt, mv, heats);
     }
 
     updateIntro(dt) {
@@ -590,6 +611,7 @@
                a soft landing on a groomer puffs, a drop into powder explodes */
             const pw = this.run.powAt(sim.s), hit = G.clamp(-e.vn / 12, 0, 1.6);
             this.shake = Math.max(this.shake, G.clamp(-e.vn / 22, 0.15, 1));
+            if (this.post && this.quality === 'ultra') { const q = this.rider.root.position; for (let i = 0; i < 4 && hit > 0.2; i++) { const a = i * 1.57 + Math.random(); this.post.smoke.add(q.x + Math.cos(a) * 0.4, q.y + 0.2, q.z + Math.sin(a) * 0.4, Math.cos(a) * 2.6 * (0.5 + hit), 0.8, Math.sin(a) * 2.6 * (0.5 + hit), 0.4 + 0.3 * hit, 1.8 + pw, 1.1, 2 + 2 * hit, 0); } }
             this.burst(Math.round(14 + 30 * hit + 50 * pw * (0.4 + hit)), 2.5 + Math.min(6, -e.vn * 0.35) + pw * 3, 1 + pw * 1.2);
             if (play) A.land(G.clamp(-e.vn / 20, 0, 1)); break;
           }
@@ -668,7 +690,7 @@
         /* Deep snow at speed: the skis plane and throw a rooster tail of
            powder up behind, big soft particles that hang in the air. */
         if (pow > 0.25 && sim.v > 7) {
-          let m = Math.min(6, pow * sim.v * 0.05 * dt * 60); m = Math.floor(m) + (rnd() < m % 1 ? 1 : 0);
+          let m = Math.min(6, pow * sim.v * 0.05 * dt * 60) * (this.quality === 'ultra' ? 0.35 : 1);   /* the smoke plume does most of this on ultra */ m = Math.floor(m) + (rnd() < m % 1 ? 1 : 0);
           for (let i = 0; i < m; i++) {
             const sp = sim.v * (0.12 + rnd() * 0.12);
             this.parts.emit(p.x - tx * 0.8 + (rnd() - 0.5) * 0.6, p.y + 0.15, p.z - tz * 0.8 + (rnd() - 0.5) * 0.6,
@@ -701,10 +723,44 @@
           this.parts.emit(ex, p.y + 0.15, ez, 0, 0, 0, 0.22, 0.07, c, c, c * 1.04, 0);
         }
       }
+      this.airFx(dt, tx, tz, trx, trz, across);
       if (sim.boosting) for (let i = 0; i < 2; i++) this.parts.emit(p.x - fx * 0.6 + (rnd() - 0.5) * 0.4, p.y + 0.3 + rnd() * 0.6, p.z - fz * 0.6 + (rnd() - 0.5) * 0.4, -fx * 4, rnd() * 1.5, -fz * 4, 0.3 + rnd() * 0.2, 0.14, 1, 0.55 + rnd() * 0.3, 0.12, 0);
       this.parts.update(dt);
       if (this.marks) this.marks.update(dt);
       this.speedFx(dt);
+    }
+
+    /* Splashes, the snow-smoke plume, and the boost flame. */
+    airFx(dt, tx, tz, rx, rz, across) {
+      const sim = this.sim, p = this.rider.root.position, run = this.run, rnd = Math.random, w = this.world, c = this.night ? 0.62 : 1;
+      const pud = w.puddles, on = sim.state === 'ground', in_ = pud && pud.ok && on ? pud.at(sim.s, sim.x) : null;
+      if (in_) {
+        const k = G.clamp(sim.v / 14, 0.15, 1.3), first = this.wet !== in_;
+        for (const o of [-0.16, 0.16]) pud.drop(p.x + rx * o, p.z + rz * o, 0.2, -0.2 * k);
+        const n = (first ? 26 : 0) + Math.ceil((5 + 14 * Math.abs(across)) * k * dt * 60 * 0.6);
+        for (let i = 0; i < n; i++) {
+          const sd = rnd() < 0.5 ? -1 : 1, out = (1.2 + rnd() * 3.2) * k, up = (1.4 + rnd() * 3.4) * k, f = sim.v * (0.35 + rnd() * 0.4);
+          this.parts.emit(p.x + rx * sd * 0.18, p.y + 0.05, p.z + rz * sd * 0.18, rx * sd * out + tx * f, up, rz * sd * out + tz * f, 0.35 + rnd() * 0.35, 0.05 + rnd() * 0.07, 0.78 * c, 0.9 * c, c, 9.8);
+          /* what goes up comes down: rings where the drops land */
+          if (rnd() < 0.25) { const t = up / 4.9; pud.drop(p.x + (rx * sd * out + tx * f) * t, p.z + (rz * sd * out + tz * f) * t, 0.13, 0.28); }
+        }
+      }
+      this.wet = in_; if (pud) pud.update(dt, p);
+      const sm = this.post && this.quality === 'ultra' && this.post.ok ? this.post.smoke : null;
+      if (sm) {
+        const pow = run.powAt(sim.s), slide = sim.v * Math.abs(across), kick = on ? G.clamp((sim.v - 11) / 20, 0, 1) * (0.55 + pow) + G.clamp(slide / 9, 0, 1) * 0.9 : 0;
+        sm.d += dt * (kick > 0.02 ? 9 + sim.v * 0.35 : 0); if (kick <= 0.02) sm.d = 0;
+        if (sm.d > 1) { sm.d %= 1; sm.add(p.x - tx * 0.9 + (rnd() - 0.5) * 0.3, p.y + 0.22, p.z - tz * 0.9 + (rnd() - 0.5) * 0.3, tx * sim.v * 0.38 + (rnd() - 0.5), 0.7 + rnd() * 0.8, tz * sim.v * 0.38 + (rnd() - 0.5), 0.36 + kick * 0.2, 1.7 + kick, 0.9 + rnd() * 0.5, 0.8 + 1.0 * Math.min(1, kick), 0); }
+        if (sim.boosting) { this.smD = (this.smD || 0) + dt * 16; if (this.smD > 1) { this.smD %= 1; sm.add(p.x - tx * 1.5, p.y + 0.55, p.z - tz * 1.5, tx * sim.v * 0.45, 0.6, tz * sim.v * 0.45, 0.24, 1.3, 0.8, 2.6, 1); } }
+        sm.update(dt, G.Wind && G.Wind.v);
+      }
+      /* boost: two jets off the tails */
+      if (!this.jet || this.jetFor !== w) { this.jetFor = w; this.jet = G.makeJet(w); this.jetHeat = { p: new T.Vector3(), r: 0.6, h: 1.7, a: 0 }; this.jetK = 0; }
+      this.jetK = G.damp(this.jetK, sim.boosting ? 1 : 0, sim.boosting ? 14 : 7, dt); this.jet.visible = this.jetK > 0.03;
+      if (this.jet.visible) {
+        const y = p.y + 0.16; this.jet.position.set(p.x, y, p.z); this.jet.rotation.y = Math.atan2(-tx, -tz); this.jet.userData.pow(this.jetK);
+        this.jetHeat.p.set(p.x - tx * 1.4, y - 0.1, p.z - tz * 1.4); this.jetHeat.a = this.jetK * 0.8;
+      }
     }
 
     /* The edges of the screen darken and cool as the speed climbs, and more

@@ -308,11 +308,13 @@
       this.hangW = [new Hang(0.1, 1.5, 0.86), new Hang(0.1, 1.5, 0.86)];
       this.hangA = [new Hang(0.21, 2.6, 0.88), new Hang(0.21, 2.6, 0.88)];
       this.aw = new T.Vector3();                        /* apparent wind, body frame */
+      if (G.Skin && G.scanOK && !this.opts.plain) this.skin = new G.Skin(this);
       if (this.opts.label) this.makeLabel(this.opts.label);
     }
     dispose() {
       if (this.pw) { try { this.pw.free(); } catch (e) { /* already gone */ } this.pw = null; this.rag = null; }
-      this.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+      this.root.traverse((o) => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); });
+      if (this.skin) this.skin.dispose();
       this.mats.forEach((m) => m.dispose());
       if (this.label) { this.label.material.dispose(); this.labelTex.dispose(); }
       if (this.root.parent) this.root.parent.remove(this.root);
@@ -732,7 +734,7 @@
         cw.quaternion.setFromUnitVectors(Yax, this.hangW[i].dirFrom(end, _hp, 0.3, _v5).negate());
         if (this.poles) {
           const p = this.poles[i], showPole = key !== 'crash';
-          p.visible = showPole;
+          p.visible = showPole && !this.skin; this.poleOn = showPole;
           /* Carried with the tips back and a little out, the shafts at about
              the angle of the slope; in a tuck, tucked under the arms and
              pointing straight back. */
@@ -744,6 +746,7 @@
           place(p, end, _c);
         }
       }
+      if (this.skin) this.skin.update(sim.state === 'crash' ? 6 : Math.hypot(sim.v || 0, sim.vy || 0));
     }
 
     physInit() {

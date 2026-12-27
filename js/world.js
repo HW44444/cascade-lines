@@ -579,10 +579,10 @@
     const g = new T.DodecahedronGeometry(1, 0);
     return G.mergeGeos([{ g, color: (x, y) => (y > 0.45 ? [0.93, 0.95, 0.99] : [0.3 + y * 0.05, 0.3, 0.33]) }]);
   }
-  function chairGeo() {
+  function chairGeo(people) {
     const b = (w, h, d, x, y, z) => { const g = new T.BoxGeometry(w, h, d); g.translate(x, y, z); return g; };
     const red = [0.72, 0.13, 0.12], steel = [0.2, 0.22, 0.25];
-    const parts = [
+    const parts = people ? [] : [
       { g: b(0.08, 2.3, 0.08, 0, -1.15, 0), color: steel },
       { g: b(2.3, 0.1, 0.55, 0, -2.3, 0), color: red },
       { g: b(2.3, 0.6, 0.08, 0, -1.98, 0.28), color: red },
@@ -591,7 +591,7 @@
       { g: b(2.5, 0.12, 0.9, 0, -0.02, 0), color: red },
     ];
     const jackets = [[0.12, 0.42, 0.75], [0.95, 0.72, 0.16], [0.2, 0.6, 0.4]];
-    [-0.72, 0, 0.72].forEach((x, i) => {
+    if (people) [-0.72, 0, 0.72].forEach((x, i) => {
       parts.push({ g: b(0.4, 0.62, 0.34, x, -1.92, 0.05), color: jackets[i] });
       parts.push({ g: b(0.34, 0.2, 0.5, x, -2.2, -0.2), color: [0.13, 0.15, 0.2] });
       const h = new T.SphereGeometry(0.17, 8, 6); h.translate(x, -1.46, 0.04); parts.push({ g: h, color: [0.9, 0.9, 0.88] });
@@ -666,15 +666,33 @@
       const hemi = new T.HemisphereLight(sky.hemiSky, sky.hemiGround, sky.hemiI); scene.add(hemi);
       const az = (sky.sunAz * Math.PI) / 180, el = (sky.sunEl * Math.PI) / 180;
       this.sunDir = new T.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)).normalize();
-      const sun = (this.sun = new T.DirectionalLight(sky.sun, sky.sunI)); scene.add(sun); scene.add(sun.target);
-      if (quality !== 'low') {
-        sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
-        const c = sun.shadow.camera; c.left = -90; c.right = 90; c.top = 90; c.bottom = -90; c.near = 10; c.far = 520;
-        sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.5;
-      }
+      if (quality !== 'low') { this.cas = new G.Cascades(scene, sky.sun, sky.sunI, this.sunDir); this.sun = this.cas.lights[0]; }
+      else { this.sun = new T.DirectionalLight(sky.sun, sky.sunI); scene.add(this.sun); scene.add(this.sun.target); }
       this.skyU = { time: { value: 0 } };
+      this.scan = quality !== 'low' && G.scanOK;
+      const su = G.sunU; su.uSun.value.copy(this.sunDir); su.uSunCol.value.set(sky.sun).multiplyScalar(Math.min(1, sky.sunI * 1.4)); su.uTime = this.skyU.time;
+      this.buildEnv();
       this.buildSky(); this.buildTerrain(); this.buildBackdrop(); this.buildFeatures(); this.buildScatter(); this.buildLift(); this.buildProps();
       if (sky.snow > 0) this.buildSnowfall(sky.snow);
+      if (G.Puddles) this.puddles = new G.Puddles(this);
+    }
+    /* A metal rail is a mirror of the sky and the snow, which is most of
+       why it reads as metal at all; lacquer and meltwater want the same. A
+       small environment of this sky's own colours over a white ground,
+       prefiltered once per load. */
+    buildEnv() {
+      let env = null;
+      try {
+        const es = new T.Scene(), sky = this.sky, eg = new T.SphereGeometry(50, 24, 12), cols = [];
+        const top = new T.Color(sky.top), hor = new T.Color(sky.hor), snow = new T.Color(sky.night ? 0x2a3348 : 0xf4f7fb);
+        const pa = eg.attributes.position;
+        for (let i = 0; i < pa.count; i++) { const y = pa.getY(i) / 50, c = y > 0 ? hor.clone().lerp(top, Math.pow(y, 0.6)) : hor.clone().lerp(snow, Math.min(1, -y * 6)); cols.push(c.r, c.g, c.b); }
+        eg.setAttribute('color', new T.Float32BufferAttribute(cols, 3));
+        es.add(new T.Mesh(eg, new T.MeshBasicMaterial({ vertexColors: true, side: T.BackSide })));
+        const pm = new T.PMREMGenerator(this.renderer), rt = this.own(pm.fromScene(es, 0.02)); env = rt.texture; pm.dispose();
+        eg.dispose();
+      } catch (e) { env = null; }
+      this.env = G.curEnv = env;
     }
     own(o) { this.disposables.push(o); return o; }
     cloudCover() { return { clear: 0.3, light: 0.62, medium: 0.8, heavy: 0.9, blizzard: 1 }[this.sky.wxKey] || 0.3; }
@@ -788,16 +806,54 @@
       const cv = this.cloudCover(), cs = sky.night ? 0 : (cv < 0.85 ? 0.42 : 0) * Math.min(1, sky.sunI / 0.5);
       this.snowU = { uSun: { value: this.sunDir }, uSunCol: { value: new T.Color(sky.sun) }, uGlint: { value: glint },
         uTime: this.skyU.time, uCover: { value: cv }, uCloudSh: { value: cs } };
+      /* Parallax. A scanned patch of trodden, cracked snow gives every point
+         a depth below the surface; the shader walks the line of sight down
+         through it to the first point it hits, so lumps hide what is behind
+         them and cracks have sides you can see down. A second short walk toward
+         the sun shades one lump by the next. Patchy on purpose: a real piste is
+         smooth corduroy in one place and chopped up in another. Close in only -
+         past ~38 m a 6 cm bump is under a pixel. */
+      const pom = this.scan;
+      if (pom) this.snowU.uNH = { value: G.TEX.snowNH };
+      const POM = !pom ? '' : `
+        vec2 pUv = vUv; vec3 pT = vec3(0.0), pB = vec3(0.0); vec3 pH = vec3(0.5, 0.5, 1.0); float pAmt = 0.0, pSh = 1.0;
+        {
+          float dist = length(cameraPosition - vWPos), near = 1.0 - smoothstep(20.0, 38.0, dist);
+          float chop = smoothstep(0.36, 0.7, cN(vWPos.xz * 0.075) * 0.7 + cN(vWPos.xz * 0.31) * 0.3);
+          pAmt = near * mix(1.0, 0.18 + 0.82 * chop, GROOM);
+          vec3 N = normalize(vWNor), dp1 = dFdx(vWPos), dp2 = dFdy(vWPos); vec2 du1 = dFdx(vUv), du2 = dFdy(vUv);
+          vec3 a = cross(dp2, N), b = cross(N, dp1);
+          pT = a * du1.x + b * du2.x; pB = a * du1.y + b * du2.y; pT /= max(1e-9, length(pT)); pB /= max(1e-9, length(pB));
+          if (pAmt > 0.01) {
+            vec3 V = normalize(cameraPosition - vWPos), Vt = vec3(dot(V, pT), dot(V, pB), max(0.24, dot(V, N)));
+            float depth = 0.068 * pAmt / 2.6;
+            float n = mix(30.0, 9.0, sqrt(Vt.z)); vec2 st = -Vt.xy / Vt.z * depth / n; float lay = 1.0, h = 1.0, ph = 1.0; vec2 q = vUv;
+            for (int i = 0; i < 30; i++) {
+              h = texture2DGradEXT(uNH, q, du1, du2).z; if (h >= lay || float(i) > n) break;
+              ph = h; q += st; lay -= 1.0 / n;
+            }
+            float af = lay - h, be = lay + 1.0 / n - ph; pUv = q - st * clamp(af / min(-1e-4, af - be), 0.0, 1.0);
+            pH = texture2DGradEXT(uNH, pUv, du1, du2).xyz;
+            vec3 Lt = vec3(dot(uSun, pT), dot(uSun, pB), max(0.08, dot(uSun, N))); vec2 ls = Lt.xy / Lt.z * depth / 5.0; float occ = 0.0;
+            for (int i = 1; i <= 5; i++) { float f = float(i); occ = max(occ, texture2DGradEXT(uNH, pUv + ls * f * (1.0 - pH.z), du1, du2).z - (pH.z + (1.0 - pH.z) * f / 5.0)); }
+            pSh = 1.0 - clamp(occ * 4.0, 0.0, 0.75) * near;
+          }
+        }`;
       const patchSnow = (mat, groomed) => {
         mat.onBeforeCompile = (sh) => {
           Object.assign(sh.uniforms, this.snowU);
-          sh.vertexShader = 'varying vec3 vWPos;\n' + (groomed ? 'attribute float aGroom;\nvarying float vGroom;\n' : '')
-            + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + (groomed ? '  vGroom = aGroom;\n' : '') + '  vWPos = (modelMatrix * vec4(position, 1.0)).xyz;');
+          sh.vertexShader = 'varying vec3 vWPos;\n' + (pom ? 'varying vec3 vWNor;\n' : '') + (groomed ? 'attribute float aGroom;\nvarying float vGroom;\n' : '')
+            + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + (groomed ? '  vGroom = aGroom;\n' : '') + (pom ? '  vWNor = mat3(modelMatrix) * normal;\n' : '') + '  vWPos = (modelMatrix * vec4(position, 1.0)).xyz;');
           let fs = 'varying vec3 vWPos;\nuniform vec3 uSun; uniform vec3 uSunCol; uniform float uGlint; uniform float uTime; uniform float uCover; uniform float uCloudSh;\n'
             + 'float gHash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }\n'
             + 'float cH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n'
             + 'float cN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(cH(i), cH(i+vec2(1,0)), f.x), mix(cH(i+vec2(0,1)), cH(i+vec2(1,1)), f.x), f.y); }\n'
             + (groomed ? 'varying float vGroom;\n' : '') + sh.fragmentShader;
+          if (pom) {
+            fs = 'varying vec3 vWNor; uniform sampler2D uNH;\n' + fs.replace('#include <map_fragment>', POM.replace('GROOM', groomed ? 'vGroom' : '0.0') + `
+              diffuseColor *= texture2DGradEXT(map, pUv, dFdx(vUv), dFdy(vUv));
+              diffuseColor.rgb *= mix(vec3(1.0), mix(vec3(0.62, 0.73, 0.88), vec3(1.0), smoothstep(0.05, 0.5, pH.z)), pAmt);`);
+          }
           if (groomed) {
             /* Corduroy only between the piste markers (the groom weight rides
                in as a vertex attribute) and only up close: past a few dozen
@@ -806,7 +862,11 @@
             const chunk = T.ShaderChunk.normal_fragment_maps;
             fs = fs.replace('#include <normal_fragment_maps>', chunk ? chunk.replace('mapN.xy *= normalScale;',
               'mapN.xy *= normalScale * vGroom * (1.0 - smoothstep(9.0, 40.0, length(vViewPosition)));') : '#include <normal_fragment_maps>');
+            if (pom) fs = fs.replace('texture2D( normalMap, vUv )', 'texture2DGradEXT( normalMap, pUv, dFdx(vUv), dFdy(vUv) )');
           }
+          if (pom) fs = fs.replace('#include <emissivemap_fragment>', `
+            normal = normalize(normal + (viewMatrix * vec4(pT * (pH.x * 2.0 - 1.0) + pB * (pH.y * 2.0 - 1.0), 0.0)).xyz * pAmt * 1.1);
+            #include <emissivemap_fragment>`).replace('#include <aomap_fragment>', '#include <aomap_fragment>\n reflectedLight.directDiffuse *= pSh; reflectedLight.directSpecular *= pSh;');
           fs = fs.replace('#include <tonemapping_fragment>', `
             {
               vec3 wN = inverseTransformDirection(normal, viewMatrix);
@@ -1036,22 +1096,9 @@
         const m = new T.Mesh(g, mat); m.receiveShadow = true; this.featGroup.add(m);
       }
       /* rails and boxes */
-      /* A metal rail is a mirror of the sky and the snow, which is most of
-         why it reads as metal at all. A small environment of this sky's own
-         colours over a white ground, prefiltered once per load. */
-      let env = null;
-      try {
-        const es = new T.Scene(), sky = this.sky, eg = new T.SphereGeometry(50, 24, 12), cols = [];
-        const top = new T.Color(sky.top), hor = new T.Color(sky.hor), snow = new T.Color(sky.night ? 0x2a3348 : 0xf4f7fb);
-        const pa = eg.attributes.position;
-        for (let i = 0; i < pa.count; i++) { const y = pa.getY(i) / 50, c = y > 0 ? hor.clone().lerp(top, Math.pow(y, 0.6)) : hor.clone().lerp(snow, Math.min(1, -y * 6)); cols.push(c.r, c.g, c.b); }
-        eg.setAttribute('color', new T.Float32BufferAttribute(cols, 3));
-        es.add(new T.Mesh(eg, new T.MeshBasicMaterial({ vertexColors: true, side: T.BackSide })));
-        const pm = new T.PMREMGenerator(this.renderer); env = this.own(pm.fromScene(es, 0.02).texture); pm.dispose();
-        eg.dispose();
-      } catch (e) { env = null; }
+      const env = this.env;
       const steel = this.own(new T.MeshStandardMaterial({ color: 0xaab4bf, roughness: 0.22, metalness: 0.92, envMap: env, envMapIntensity: 1.1 }));
-      const paint = this.own(new T.MeshStandardMaterial({ color: acc, roughness: 0.45, metalness: 0.25, envMap: env, envMapIntensity: 0.6 }));
+      const paint = this.own(this.q === 'low' ? new T.MeshStandardMaterial({ color: acc, roughness: 0.45, metalness: 0.25, envMap: env, envMapIntensity: 0.6 }) : G.paint({ color: acc, mat: { envMap: env } }));
       /* Box tops: a slick plastic deck with chevrons pointing down the line
          and a scuffed centre where everyone slides. */
       const deckT = (() => {
@@ -1135,17 +1182,18 @@
         list.forEach((it, i) => { fn(it); M.compose(p, q, sc); m.setMatrixAt(i, M); });
         m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; m.castShadow = !!shadow && !low; scene.add(m); return m;
       };
-      const tGeo = this.own(treeGeo()), tMat = this.own(new T.MeshLambertMaterial({ vertexColors: true }));
+      this.treeBands = [];
+      if (this.scan) this.scatter = new G.ScanScatter(this);
+      const tGeo = this.scan ? null : this.own(treeGeo()), tMat = this.own(new T.MeshLambertMaterial({ vertexColors: true }));
       /* trees are grouped into bands along the run so far-away bands can be hidden */
       const band = 160, bands = {};
-      run.trees.forEach((t, i) => { if (low && i % 2) return; const b = Math.floor((t.s + S0) / band); (bands[b] = bands[b] || []).push(t); });
-      this.treeBands = [];
+      if (!this.scan) run.trees.forEach((t, i) => { if (low && i % 2) return; const b = Math.floor((t.s + S0) / band); (bands[b] = bands[b] || []).push(t); });
       Object.keys(bands).forEach((b) => {
         const m = inst(tGeo, tMat, bands[b], (t) => { p.set(t.X, t.Y, t.Z); q.setFromAxisAngle(up, t.rot); sc.set(t.sc * 1.05, t.sc, t.sc * 1.05); }, true);
         m.userData.s0 = b * band - S0; m.userData.s1 = m.userData.s0 + band; this.treeBands.push(m);
       });
       const rGeo = this.own(rockGeo()), rMat = this.own(new T.MeshLambertMaterial({ vertexColors: true }));
-      this.rockMesh = inst(rGeo, rMat, run.rocks, (r) => { p.set(r.X, r.Y, r.Z); q.setFromAxisAngle(up, r.rot); sc.set(r.sz * 1.2, r.sz * 0.8, r.sz); }, true);
+      if (!this.scan) this.rockMesh = inst(rGeo, rMat, run.rocks, (r) => { p.set(r.X, r.Y, r.Z); q.setFromAxisAngle(up, r.rot); sc.set(r.sz * 1.2, r.sz * 0.8, r.sz); }, true);
       /* piste marker poles in the run's difficulty colour, orange-topped on the right-hand edge */
       const dc = G.hex3(G.DIFF[run.def.diff].color), oc = [1, 0.42, 0.1], lean = new T.Vector3(0, 0, 1);
       const poleGeo = (top) => { const a = new T.CylinderGeometry(0.04, 0.04, 1.25, 6); a.translate(0, 0.62, 0); const b = new T.CylinderGeometry(0.045, 0.045, 0.5, 6); b.translate(0, 1.5, 0); return this.own(G.mergeGeos([{ g: a, color: dc }, { g: b, color: top }])); };
@@ -1180,7 +1228,11 @@
       let total = 0; const segLen = [];
       for (let i = 0; i < tops.length - 1; i++) { const d = tops[i].distanceTo(tops[i + 1]); segLen.push(d); total += d; }
       const per = Math.max(2, Math.floor(total / 24));
-      const chairs = new T.InstancedMesh(this.own(chairGeo()), this.own(new T.MeshLambertMaterial({ vertexColors: true })), per * 2);
+      const lam = this.own(new T.MeshLambertMaterial({ vertexColors: true }));
+      const chairs = new T.InstancedMesh(this.own(chairGeo(false)), this.q === 'low' ? lam : this.own(G.paint({ flake: 0.8, mat: { vertexColors: true, envMap: this.env } })), per * 2);
+      /* the people on them ride the same matrices, but nobody lacquers a parka */
+      const folk = new T.InstancedMesh(this.own(chairGeo(true)), lam, per * 2); folk.instanceMatrix = chairs.instanceMatrix;
+      folk.frustumCulled = false; folk.castShadow = this.q !== 'low'; scene.add(folk); this.chairFolk = folk;
       chairs.frustumCulled = false; chairs.castShadow = this.q !== 'low'; scene.add(chairs);
       this.liftAnim = { chairs, sides, segLen, total, per, tw, M, q, one, p, up };
       this.updateLift(0);
@@ -1197,7 +1249,7 @@
         L.q.setFromAxisAngle(L.up, tw[i].yaw + (side === 0 ? 0 : Math.PI));
         L.M.compose(L.p, L.q, L.one); chairs.setMatrixAt(side * per + c, L.M);
       }
-      chairs.instanceMatrix.needsUpdate = true;
+      chairs.instanceMatrix.needsUpdate = true; L.time = time;
     }
 
     buildProps() {
@@ -1224,6 +1276,11 @@
       const side = -run.lift.side;
       hut(-34, side * 13, 5, 6, 3.4, 2.2);
       hut(run.L - 30, side * (run.hwAt(run.L - 30) + 14), 16, 11, 6.5, 5);
+      /* braziers either side of the start and the finish */
+      this.fires = [];
+      if (G.Fire) for (const [s, x] of [[-2.2, -7.4], [-2.2, 7.4], [run.finishS + 1, -fh - 2], [run.finishS + 1, fh + 2]]) {
+        run.toWorld(s, x, run.gridH(s, x), v); this.fires.push(new G.Fire(this, v, 1));
+      }
       /* orange safety fence across the very end */
       const fg = this.own(new T.PlaneGeometry(run.hwAt(run.L - 8) * 2 + 8, 1.3)), fm = new T.Mesh(fg, this.own(new T.MeshBasicMaterial({ color: 0xff6a1a, side: T.DoubleSide, transparent: true, opacity: 0.85 })));
       run.toWorld(run.L - 8, 0, run.gridH(run.L - 8, 0) + 0.8, fm.position); fm.rotation.y = -run.psiAt(run.L - 8); scene.add(fm);
@@ -1244,6 +1301,10 @@
       const far = Math.min(this.sky.fogFar * 1.05, 2300);
       for (const c of this.chunks) c.visible = c.userData.s1 > riderS - 160 && c.userData.s0 < riderS + far;
       for (const b of this.treeBands) b.visible = b.userData.s1 > riderS - 200 && b.userData.s0 < riderS + Math.min(far, 1700);
+      if (this.scatter) {
+        for (const b of this.scatter.bands) b.visible = b.userData.s1 > riderS - 200 && b.userData.s0 < riderS + Math.min(far, 1700);
+        this.scatter.update(camera.position);
+      }
       this.dome.position.copy(camera.position);
       if (this.skyU) this.skyU.time.value = time;
       this.rings.position.set(camera.position.x, camera.position.y * 0.82 - 260, camera.position.z);
@@ -1256,8 +1317,10 @@
         else { m.rotation.y = time * 2.2; m.position.y = m.userData.y + Math.sin(time * 3 + o.s) * 0.18; }
       }
       if (riderPos) {
-        this.sun.target.position.copy(riderPos);
-        this.sun.position.copy(riderPos).addScaledVector(this.sunDir, 240);
+        if (this.cas) {
+          const e = camera.matrixWorld.elements, l = Math.hypot(e[8], e[10]) || 1;
+          this.cas.update(riderPos, -e[8] / l, -e[10] / l);
+        } else { this.sun.target.position.copy(riderPos); this.sun.position.copy(riderPos).addScaledVector(this.sunDir, 240); }
       }
       if (this.flakes) {
         const { m, pos, n } = this.flakes, cp = camera.position, wnd = this.wind || 0.4;
@@ -1279,7 +1342,7 @@
       this.boxG = null; this.boxMeshes = [];
       if (!boxes || !boxes.length) return;
       const g = this.own(new T.BoxGeometry(1.5, 1.5, 1.5));
-      const m = this.own(new T.MeshStandardMaterial({ color: 0xffd34d, emissive: 0x6b4a00, roughness: 0.45 }));
+      const m = this.own(this.q === 'low' ? new T.MeshStandardMaterial({ color: 0xffd34d, emissive: 0x6b4a00, roughness: 0.45 }) : G.paint({ color: 0xffb91f, mat: { emissive: 0x4a3000, envMap: this.env } }));
       const grp = (this.boxG = new T.Group());
       const v = new T.Vector3();
       for (const b of boxes) {
@@ -1311,7 +1374,9 @@
       }
     }
     resetOrbs() { for (const m of this.orbMeshes) { m.userData.o.taken = false; m.visible = true; m.scale.set(1, 1, 1); } }
-    dispose() { for (const d of this.disposables) if (d && d.dispose) d.dispose(); this.disposables.length = 0; }
+    dispose() {
+      if (this.scatter) this.scatter.dispose(); if (this.cas) this.cas.dispose(); if (this.puddles) this.puddles.dispose();
+      for (const d of this.disposables) if (d && d.dispose) d.dispose(); this.disposables.length = 0; }
   }
   G.World = World;
   G.drawSym = drawSym;

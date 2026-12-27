@@ -37,7 +37,8 @@ matters** — a file may only use what loaded before it:
 
 ```
 util → geo-meadows → geo-timberline → geo-hoodoo → data → shop → wind
-     → ragdoll → net → power → world → sim → rider → fx → ui → game → main
+     → ragdoll → net → power → scan-rider → scan-rock → scan → skin → water
+     → world → sim → rider → fx → post → ui → game → main
 ```
 
 | File | Lines | What it owns |
@@ -49,6 +50,11 @@ util → geo-meadows → geo-timberline → geo-hoodoo → data → shop → win
 | `js/ui.js` | 599 | Menus, HUD, trail map, pause, end screen |
 | `js/ragdoll.js` | 467 | Articulated Rapier body: 13 segments, joints, PD muscles |
 | `js/data.js` | 459 | Resorts, runs, goals, unlocks |
+| `js/scan.js` | 400 | Scanned textures, trees, rocks, flake paint, cascaded shadows |
+| `js/skin.js` | 220 | The skier's body: human mesh skinned to the rig's joint points, and its kit |
+| `js/water.js` | 190 | Meltwater puddles and the ripple simulation |
+| `js/post.js` | 330 | Fire, volumetric smoke, sunbeams, heat haze, motion blur |
+| `js/scan-rider.js`, `js/scan-rock.js`, `assets/` | — | **Generated** by `tools/`. Sources and licences in `assets/CREDITS.md` |
 | `js/geo-*.js` | — | Surveyed trail geometry (Meadows, Timberline real centrelines) |
 | `vendor/rapier.js` | 2 MB | Rapier physics, vendored. WASM inlined as base64 — no CDN fetch. |
 
@@ -272,6 +278,40 @@ values so the stars do not get trivial — check them if scoring changes.
 - Rails get a PMREM environment built from the sky colours (chrome), box decks a
   chevron texture. The camera drops low and to the side while grinding
   (`camJib`). Landings leave fading crater rings (`G.Marks` in fx.js).
+
+### Quality tiers
+
+| Tier | What runs |
+|---|---|
+| `ultra` | Everything, including the screen passes in `post.js` |
+| `high` | Scanned models, cascades, parallax, flake paint, puddles; draws straight to the canvas |
+| `low` | Cone trees, plain snow, no shadows. Keeps the new skier |
+| `auto` | Starts at ultra, steps down when the title loop is slow (24 ms, then 34 ms). Phones start at low |
+
+If `assets/` fails to load, `G.scanOK` stays false and the old models are used.
+Test that path too.
+
+### How the effects hang together
+
+- **None of it touches the sim.** Puddles, braziers and smoke are scenery, and
+  the scatter lists (`run.trees`, `run.rocks`) are only read. Par cannot move.
+- **Cascaded shadows** patch three's shared shader chunks: the scene holds the
+  sun plus two *black* lights that exist only to own a shadow map. Any material
+  gets it for free. The two wide maps refresh every 2nd and 6th frame.
+- **Trees**: branches inside 66 m, a picture of the same tree beyond. The far
+  card collapses in its vertex shader where a near tree has taken over.
+- **Parallax snow** is in `patchSnow`; `snow-nh.webp` is normal.xy + height.
+- **Ripples** are a wave equation on a 256 grid, 20 m across, following the
+  rider. It only runs near a puddle. No puddles at dawn, at night or in heavy snow.
+- **Sunbeams and smoke** march at half size and read the cascade maps directly.
+- **Motion blur**: still things blur by camera motion, chairs and other riders by
+  their own, and the player never. Off, with heat haze, under
+  `prefers-reduced-motion`.
+- Shared geometry (tree, rock, body) must not be disposed with a world: delete
+  the shell's attributes first, as `ScanScatter.dispose` does. Getting this
+  wrong leaked ~60 geometries per run load.
+- three r128 keys its shader cache on the *source text* of `onBeforeCompile`. If
+  one function makes two different shaders, set `customProgramCacheKey`.
 
 ## Testing
 
