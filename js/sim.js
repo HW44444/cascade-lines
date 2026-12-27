@@ -359,7 +359,8 @@
          changes the arc rather than the hold. So with no input a rider on a
          sidehill slips down it - which is the real reason skis drift back to
          the fall line, and why this no longer needs a made-up pull to do it. */
-      let hold = FLAT_HOLD + (1 - FLAT_HOLD) * Math.min(1, edge / EDGE_BITE);
+      const bite = Math.min(1, edge / EDGE_BITE);
+      let hold = FLAT_HOLD + (1 - FLAT_HOLD) * bite;
       /* A hockey stop is a deliberately set edge with the skis thrown across. */
       if (braking) hold = Math.max(hold, BRAKE_HOLD);
       /* On a board one edge is the toes and the other the heels, and the heel
@@ -411,7 +412,11 @@
         omega = G.wrapPi(this.tv + side * BRAKE_ANG - this.th) * 9;
       } else {
         this.brakeSide = 0;
-        omega = Math.abs(this.steer) < 0.02 ? 0 : (dir * this.v * Math.cos(beta)) / Rc;
+        /* The sidecut only steers as far as the edge is in the snow. A barely
+           tipped ski rides on its base with the shovel and tail just touching,
+           so its arc comes in with the bite; taking the whole of it from the
+           first degree made a tenth of the stick a full carved turn. */
+        omega = (dir * bite * this.v * Math.cos(beta)) / Rc;
         /* slow enough and nobody carves - they pivot the skis across and push */
         omega += dir * Math.abs(this.steer) * this.pivot * (1 - 0.6 * seat) * Math.max(0, 1 - this.v / 9);
         omega *= tuck ? 0.72 : 1;

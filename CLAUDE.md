@@ -92,7 +92,7 @@ fast and washing out is a brake.
 | `EDGE_MU` | 2.05 | g of lateral grip on firm snow. **Tuned, not literal** — real is 1–2. These runs are narrower than the trails they're based on, and realistic grip meant turn radii wider than the trail. |
 | `DECAMBER` | 0.17 | loaded ski bends, tightening its own arc |
 | `FLAT_HOLD` | 0.08 | share of full grip a flat ski holds — why a hands-off rider slips back toward the fall line |
-| `EDGE_BITE` | 0.35 rad | edge angle by which the steel has fully bitten |
+| `EDGE_BITE` | 0.35 rad | edge angle by which the steel has fully bitten. Both the grip **and the carved yaw** ramp in up to here; without it on the yaw, 11% stick was a full turn |
 | `VANE` | 0.5 /m | how hard a sliding ski swings back in line with its travel, per m/s |
 | `PIVOT` | 1.9 rad/s | flat-ski pivot, fades out above ~9 m/s (board ×1.25) |
 | `BRAKE_HOLD` / `BRAKE_ANG` | 0.5 / 1.45 rad | hockey stop: skis thrown ~83° across, edge scrubs. Matches the old 0.55–0.75 g |
@@ -106,7 +106,7 @@ fast and washing out is a brake.
 are the same while the edge holds, and the angle between them **is** the skid.
 Each ground step:
 
-1. The skis yaw at `v/R` (their carved arc) plus a low-speed pivot, minus a
+1. The skis yaw at `v/R` (their carved arc, scaled in by `bite`) plus a low-speed pivot, minus a
    weathervane pull back toward `tv` that grows with speed.
 2. The snow's normal force pushes the velocity down the full gradient, across
    the hill as well as down it.
@@ -447,7 +447,5 @@ These cost hours each. Every one looked like a different bug than it was.
 - Gear-effect strength (`G.gearEff`) never properly balanced against the new
   physics — `eff.grip` now multiplies edge grip directly, so it's stronger than it
   was.
-- Light steering bites too early: 11% stick already carves a 17.6 m turn at
-  41 km/h (`real.js`), because yaw is full `v/R` as soon as the ski is off flat.
 - `BODY_MU` 0.5 is just above the 0.19-0.48 measured for ski clothing on snow.
 - Night lighting only makes sense on mountains that really light runs.
